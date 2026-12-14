@@ -36,6 +36,8 @@ async function dispatchCommand(argv: string[], input: string): Promise<number> {
       return (await import("./commands/check-prompt")).checkPrompt(argv.slice(1), input);
     case "check-file":
       return (await import("./commands/check-file")).checkFile(argv.slice(1), input);
+    case "redact":
+      return (await import("./commands/redact")).redact(argv.slice(1), input);
     case "allow":
       return (await import("./commands/allow")).allow(argv.slice(1));
     case "init":
@@ -52,13 +54,13 @@ async function dispatchCommand(argv: string[], input: string): Promise<number> {
     }
     default:
       console.error(
-        "ai-guard: unknown or missing command. usage: ai-guard <init|check-prompt|check-file|allow|doctor|self-test|uninstall|version>"
+        "ai-guard: unknown or missing command. usage: ai-guard <init|check-prompt|check-file|redact|allow|doctor|self-test|uninstall|version>"
       );
       return 1;
   }
 }
 
-export const STDIN_COMMANDS = new Set(["check-prompt", "check-file"]);
+export const STDIN_COMMANDS = new Set(["check-prompt", "check-file", "redact"]);
 
 if (require.main === module) {
   const command = process.argv[2];

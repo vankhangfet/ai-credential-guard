@@ -56,6 +56,7 @@ export function loadConfig(projectRoot: string): AiGuardConfig {
     sensitivePaths: Array.isArray(cfg.sensitivePaths) && cfg.sensitivePaths.length ? cfg.sensitivePaths : DEFAULT_SENSITIVE_PATHS,
     genericSecret: cfg.genericSecret ?? true,
     highEntropy: cfg.highEntropy ?? true,
+    redactToolOutput: cfg.redactToolOutput ?? true,
     jev: normalizeJevConfig(cfg.jev),
   };
 }

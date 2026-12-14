@@ -9,8 +9,12 @@ const MAX_FINDINGS = 20;
 
 const INVISIBLE_RE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g;
 
+export function normalizeForScan(text: string): string {
+  return text.normalize("NFKC").replace(INVISIBLE_RE, "");
+}
+
 export function scanText(rawText: string, rules: CompiledRule[], cfg: AiGuardConfig): Finding[] {
-  const text = rawText.normalize("NFKC").replace(INVISIBLE_RE, "");
+  const text = normalizeForScan(rawText);
   const findings: Finding[] = [];
   for (const rule of rules) {
     if (!rule.re) continue;

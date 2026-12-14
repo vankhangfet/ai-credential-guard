@@ -20,6 +20,12 @@ const HOOK_BODY =
         userPromptSubmitted: [
           { type: "command", command: "npx --no-install ai-guard check-prompt --tool copilot --warn-only", timeoutSec: 30 },
         ],
+        userPromptTransformed: [
+          { type: "command", command: "npx --no-install ai-guard redact --tool copilot --shape copilot-prompt", timeoutSec: 30 },
+        ],
+        postToolUse: [
+          { type: "command", command: "npx --no-install ai-guard redact --tool copilot --shape copilot-tool", timeoutSec: 30 },
+        ],
       },
     },
     null,
@@ -31,6 +37,8 @@ export const copilotAdapter: AdapterBase = {
   label: "GitHub Copilot (VS Code + CLI)",
   detect: (root) =>
     existsSync(join(root, ".vscode")) ||
+    existsSync(join(root, ".github", "copilot")) ||
+    existsSync(join(root, ".github", "copilot-instructions.md")) ||
     (existsSync(join(root, HOOK_REL)) && readFileSync(join(root, HOOK_REL), "utf8").includes(MARKER)) ||
     (existsSync(join(root, INSTR_REL)) && readFileSync(join(root, INSTR_REL), "utf8").includes(SECTION_MARKER)),
   install(root: string, opts: InstallOptions): InstallResult {
@@ -60,7 +68,7 @@ export const copilotAdapter: AdapterBase = {
         adapter: "copilot",
         ok: true,
         detail: REGISTER_HOOK
-          ? `hook PreToolUse + userPromptSubmitted warn-only (${HOOK_REL}, VS Code agent mode + Copilot CLI) + education layer ${INSTR_REL} — prompts cannot be blocked (platform limit), instructions are the primary prompt layer`
+          ? `hooks PreToolUse (blocks), userPromptSubmitted (warns; Copilot cannot block prompts), userPromptTransformed + postToolUse (redact secrets before the model sees them) in ${HOOK_REL} (VS Code agent mode + Copilot CLI) + education layer ${INSTR_REL}`
           : `education layer ${INSTR_REL} — prompt side cannot be blocked (platform limitation)`,
       };
     } catch (e) {
@@ -121,14 +129,18 @@ export const copilotAdapter: AdapterBase = {
         );
       const blocking = hasEntry("PreToolUse", "check-file --tool copilot");
       const warnOnly = hasEntry("userPromptSubmitted", "check-prompt --tool copilot --warn-only");
-      if (version === 1 && blocking && warnOnly) {
+      const redactPrompt = hasEntry("userPromptTransformed", "redact --tool copilot --shape copilot-prompt");
+      const redactTool = hasEntry("postToolUse", "redact --tool copilot --shape copilot-tool");
+      if (version === 1 && blocking && warnOnly && redactPrompt && redactTool) {
         hookOk = true;
-        hookDetail = "hooks installed (PreToolUse blocks file reads; userPromptSubmitted warns — cannot block prompts, platform limit)";
+        hookDetail = "hooks installed (PreToolUse blocks; userPromptSubmitted warns; userPromptTransformed and postToolUse redact secrets before the model sees them)";
       } else {
         const missing = [
           version !== 1 && '"version": 1',
           !blocking && "PreToolUse (check-file)",
           !warnOnly && "userPromptSubmitted (check-prompt, warn-only)",
+          !redactPrompt && "userPromptTransformed (redact)",
+          !redactTool && "postToolUse (redact)",
         ].filter(Boolean).join(" + ");
         hookDetail = `hook outdated — missing ${missing}; re-run install`;
       }

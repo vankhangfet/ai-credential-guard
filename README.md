@@ -89,14 +89,38 @@ export JEV_API_KEY=...   # omit for a local unauthenticated server
 
 ## Supported tools
 
-| Tool | Prompts | File reads | Notes |
-|---|:---:|:---:|---|
-| Claude Code, Codex CLI | ✅ | ✅ | |
-| OpenCode | ✅ | ✅ | via plugin |
-| Cline | ✅ | ✅ | macOS/Linux, enable Hooks |
-| Kiro IDE / CLI | ✅ | ✅ | IDE ≥ 1.0.293; kiro-cli ≥ 3.0 |
-| Pi | ⚠️ | ✅ | prompt blocking best-effort |
-| GitHub Copilot | ⚠️ | ✅ | prompts warn-only (platform limit) |
+| Tool | Prompts | File reads | Shell commands | Redacts output | Notes |
+|---|:---:|:---:|:---:|:---:|---|
+| Claude Code, Codex CLI | ✅ | ✅ | ✅ | | |
+| OpenCode | ✅ | ✅ | ✅ | | via plugin |
+| Cline | ✅ | ✅ | ⚠ | | macOS/Linux, enable Hooks |
+| Kiro IDE / CLI | ✅ | ✅ | ⚠ | | IDE ≥ 1.0.293; kiro-cli ≥ 3.0 |
+| Pi | ✅ | ✅ | ✅ | ✅ | blocks prompts, `!cmd` and tool calls; project extensions load only after you trust the project |
+| GitHub Copilot (VS Code agent mode, Copilot CLI) | ⚠ | ✅ | ✅ | ✅ | Copilot cannot block a prompt, so ai-guard warns and redacts the secret before the model sees it; needs a trusted folder |
+
+⚠ in **Shell commands** means the hook receives the command but ai-guard has not verified it end to end on that tool.
+
+### Pi
+
+Install adds `.pi/extensions/ai-guard.ts`. It uses four Pi events:
+
+- `input` blocks a prompt that contains a credential. Pi skips the agent, so the text never reaches the model, and you see the reason in the UI (or on stderr in print/RPC mode).
+- `tool_call` blocks sensitive files and shell commands that name them.
+- `user_bash` blocks `!cmd`, whose output Pi puts into the model context. `!!cmd` is not checked because its output stays out of the context.
+- `tool_result` replaces secrets in tool output with `[REDACTED:<rule>]`.
+
+Older Pi versions without an `input` event fall back to `before_agent_start`, where a prompt block is best-effort.
+
+### GitHub Copilot
+
+Install writes `.github/hooks/ai-guard.json` (read by VS Code agent mode and Copilot CLI) and `.github/copilot-instructions.md`:
+
+- `PreToolUse` denies sensitive files and shell commands that name them.
+- `userPromptSubmitted` warns. Copilot ignores the output of this hook, so it cannot block.
+- `userPromptTransformed` redacts block-level secrets from the text the model receives. This follows the documented hook contract. Check it once on your Copilot version: paste a fake key such as `AKIAIOSFODNN7EXAMPLE` and confirm the model sees `[REDACTED:aws-access-key]`.
+- `postToolUse` redacts secrets from tool output.
+
+A timed-out hook fails open, as with every ai-guard check. Copilot also reads `.claude/settings.json` hooks, so a repo that has both Claude Code and Copilot hooks runs the checks twice.
 
 ---
 
@@ -110,7 +134,9 @@ export JEV_API_KEY=...   # omit for a local unauthenticated server
 - **No Node.js?** A [Python fallback](https://github.com/vankhangfet/ai-credential-guard/releases) covers Claude Code and Codex only, including the optional JEV / OpenJEV check.
 - **Uninstall** with `npx ai-guard uninstall`. Adding `--purge` also deletes logs.
 
-**CLI:** `init` · `doctor` · `allow` · `check-prompt` · `check-file` · `self-test` · `uninstall` · `version`
+- **Redaction:** `ai-guard redact` replaces block-level matches with `[REDACTED:<rule>]` and logs an `event: "redact"` audit record with no secret in it. Tool-output redaction can be turned off with `"redactToolOutput": false` in `.ai-guard/config.json`. A prompt bypass (`allow prompt`) also skips prompt redaction.
+
+**CLI:** `init` · `doctor` · `allow` · `check-prompt` · `check-file` · `redact` · `self-test` · `uninstall` · `version`
 
 ## License
 
