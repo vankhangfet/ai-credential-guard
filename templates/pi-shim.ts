@@ -103,6 +103,12 @@ export default function (pi: any) {
         // Blocked (exit 2) -> block the tool via Pi's official ToolCallEventResult.
         return { block: true, reason: e instanceof Error ? e.message : String(e) };
       }
+    } else if (typeof args.command === "string" && args.command) {
+      try {
+        guard(["check-file", "--tool", "pi"], JSON.stringify({ tool_input: { command: args.command } }));
+      } catch (e) {
+        return { block: true, reason: e instanceof Error ? e.message : String(e) };
+      }
     }
     return undefined;
   });

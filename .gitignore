@@ -7,3 +7,5 @@ dist/
 __pycache__/
 *.pyc
 fallback/rules.json
+
+.kiro/skills/verify-ai-credential-guard/artifacts/

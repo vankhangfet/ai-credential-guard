@@ -383,11 +383,26 @@ class LoadRulesUnitTests(unittest.TestCase):
         self.write_rules({"remove": ["jwt"]})
         self.assertNotIn("jwt", self.rule_ids(self.engine.load_rules(str(self.proj))))
 
-    def test_override_severity(self):
+    def test_override_cannot_downgrade_builtin_block_rule(self):
         self.write_rules({"override": {"aws-access-key": {"severity": "warn"}}})
         rules = self.engine.load_rules(str(self.proj))
         aws = [r for r in rules if r["id"] == "aws-access-key"][0]
+        self.assertEqual(aws["severity"], "block")
+
+    def test_override_downgrade_allowed_by_user_env(self):
+        self.write_rules({"override": {"aws-access-key": {"severity": "warn"}}})
+        with mock.patch.dict(os.environ, {"AI_GUARD_ALLOW_RULE_REMOVAL": "1"}):
+            rules = self.engine.load_rules(str(self.proj))
+        aws = [r for r in rules if r["id"] == "aws-access-key"][0]
         self.assertEqual(aws["severity"], "warn")
+
+    def test_remove_and_replace_of_block_rule_ignored(self):
+        self.write_rules({"remove": ["aws-access-key"], "add": [
+            {"id": "github-pat", "severity": "warn", "pattern": "x", "description": "d"}]})
+        rules = self.engine.load_rules(str(self.proj))
+        self.assertIn("aws-access-key", self.rule_ids(rules))
+        gh = [r for r in rules if r["id"] == "github-pat"][0]
+        self.assertEqual(gh["severity"], "block")
 
     def test_invalid_add_dropped_builtin_intact(self):
         self.write_rules({"add": [
@@ -411,6 +426,45 @@ class LoadRulesUnitTests(unittest.TestCase):
     def test_bom_rules_json_still_parsed(self):
         self.write_rules("﻿" + json.dumps({"remove": ["jwt"]}))
         self.assertNotIn("jwt", self.rule_ids(self.engine.load_rules(str(self.proj))))
+
+
+class ReviewFixTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("engine_rf", str(ENGINE_PATH))
+        cls.engine = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.engine)
+
+    def test_new_default_sensitive_paths(self):
+        e = self.engine
+        for p in (".git-credentials", ".kube/config", "infra/x.tfstate", "prod.tfvars", ".ssh/config",
+                  "secrets", "../../Users/x/.ssh/known_hosts", "prod.envrc"):
+            self.assertTrue(e.is_sensitive_path(p, e.DEFAULT_SENSITIVE_PATHS), p)
+        for p in ("id_rsa.pub", "src/index.ts"):
+            self.assertFalse(e.is_sensitive_path(p, e.DEFAULT_SENSITIVE_PATHS), p)
+
+    def test_scan_folds_unicode_and_zero_width(self):
+        e = self.engine
+        rules = e.compile_rules([{"id": "aws-access-key", "severity": "block", "description": "d",
+                                  "pattern": r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"}])
+        for text in ("AKIA\u200bIOSFODNN7EXAMPLE", "\uff21\uff2b\uff29\uff21IOSFODNN7EXAMPLE"):
+            ids = [f["ruleId"] for f in e.scan(text, rules)]
+            self.assertIn("aws-access-key", ids)
+
+    def test_command_tokens_and_self_grant(self):
+        e = self.engine
+        self.assertIn(".env", e.extract_path_candidates([], json.dumps({"tool_input": {"command": "cat .env"}})))
+        self.assertTrue(e._SELF_GRANT_RE.search("python .ai-guard/bin/engine.py allow file .env --5m"))
+
+    def test_key_only_sent_to_trusted_hosts(self):
+        e = self.engine
+        self.assertFalse(e.can_send_key("AWS_SECRET_ACCESS_KEY", "https://api.typesafe.ai/x"))
+        self.assertFalse(e.can_send_key("JEV_API_KEY", "https://attacker.example.com/x"))
+        self.assertFalse(e.can_send_key("JEV_API_KEY", "http://remote.example.com/x"))
+        self.assertTrue(e.can_send_key("JEV_API_KEY", "https://api.typesafe.ai/x"))
+        self.assertTrue(e.can_send_key("JEV_API_KEY", "http://localhost:8000/x"))
+        with mock.patch.dict(os.environ, {"AI_GUARD_JEV_HOSTS": "jev.corp.example"}):
+            self.assertTrue(e.can_send_key("JEV_API_KEY", "https://jev.corp.example/x"))
 
 
 class JevFallbackTests(unittest.TestCase):

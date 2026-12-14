@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Shebang REQUIRED: npm only generates shims (.cmd/.ps1/sh) that call `node <bin>` when the bin file has a shebang.
-// Without it, the Windows shim runs cli.js directly (silently exits 0 — the hook never runs),
-// while the POSIX shim execs the raw file → sh parses JS → exit 2 (blocks every prompt).
 
 export async function runCli(argv: string[], input: string): Promise<number> {
   try {
@@ -11,8 +8,6 @@ export async function runCli(argv: string[], input: string): Promise<number> {
   }
 }
 
-// Unexpected crash inside a command: record it in the audit log and on stderr. Hook commands (check-prompt /
-// check-file) fail OPEN (exit 0) so a guard bug never blocks the user's workflow; other commands exit 1.
 async function handleInternalError(argv: string[], e: unknown): Promise<number> {
   const command = argv[0] ?? "";
   try {
@@ -27,7 +22,7 @@ async function handleInternalError(argv: string[], e: unknown): Promise<number> 
         ? `ai-guard: internal error in ${command} (${msg}) — check SKIPPED (fail-open). Details: .ai-guard/logs/\n`
         : `ai-guard: internal error in ${command} (${msg}). Details: .ai-guard/logs/\n`,
     );
-  } catch { /* reporting must never throw */ }
+  } catch { }
   return STDIN_COMMANDS.has(command) ? 0 : 1;
 }
 
@@ -35,7 +30,6 @@ async function dispatchCommand(argv: string[], input: string): Promise<number> {
   const command = argv[0];
   switch (command) {
     case "version":
-      // read from package.json so the printed version can never drift from the published one
       console.log(`ai-guard ${require("../package.json").version}`);
       return 0;
     case "check-prompt":
@@ -64,8 +58,6 @@ async function dispatchCommand(argv: string[], input: string): Promise<number> {
   }
 }
 
-// only these commands read stdin; other commands (allow, version, ...) must dispatch immediately
-// otherwise they would hang on the TTY waiting for EOF
 export const STDIN_COMMANDS = new Set(["check-prompt", "check-file"]);
 
 if (require.main === module) {

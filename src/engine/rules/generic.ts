@@ -4,6 +4,12 @@ export const genericRules: Rule[] = [
   { id: "generic-secret", severity: "warn", description: "Secret value assigned to password/secret/api_key", pattern: "", builtin: "generic-secret" },
   { id: "high-entropy", severity: "warn", description: "High-entropy token likely a secret", pattern: "", builtin: "high-entropy" },
   {
+    id: "bearer-token",
+    severity: "block",
+    description: "Bearer authorization token",
+    pattern: "\\b[Bb]earer\\s+(?=[A-Za-z0-9._~+/-]*\\d)(?=[A-Za-z0-9._~+/-]*[A-Za-z])[A-Za-z0-9._~+/-]{24,}=*",
+  },
+  {
     id: "login-credential-pair",
     severity: "block",
     description: "Username + password credential pair (login context)",

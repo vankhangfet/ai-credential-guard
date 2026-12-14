@@ -25,6 +25,12 @@ describe("check-file argv path", () => {
     grantBypass(root, "file", ".env", 10);
     expect(await runCli(["check-file", "--root", root, "--tool", "claude-code", join(root, ".env")], "")).toBe(0);
   });
+  it("bypass for the first of several paths does not allow the others", async () => {
+    writeFileSync(join(root, "id_rsa"), "key");
+    grantBypass(root, "file", ".env", 10);
+    const input = JSON.stringify({ tool_input: { operations: [{ path: ".env" }, { path: "id_rsa" }] } });
+    expect(await runCli(["check-file", "--root", root, "--tool", "kiro"], input)).toBe(2);
+  });
   it("bypass for a different path -> still exit 2", async () => {
     grantBypass(root, "file", "other.pem", 10);
     expect(await runCli(["check-file", "--root", root, "--tool", "claude-code", join(root, ".env")], "")).toBe(2);

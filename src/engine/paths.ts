@@ -6,10 +6,13 @@ export const DEFAULT_SENSITIVE_PATHS: string[] = [
   "secrets/**", ".secrets/**",
   ".aws/credentials", ".npmrc", ".netrc", ".pypirc",
   "service-account*.json", "*service-account*.json",
+  ".git-credentials", ".docker/config.json", ".kube/config", ".ssh/**",
+  "*.tfstate", "*.tfstate.*", "*.tfvars",
+  "token.json", "client_secret*.json", ".htpasswd", "*.jks", "*.keystore", "*.kdbx",
+  ".envrc", "*.envrc",
 ];
 
 export function normalizePath(p: string): string {
-  // strip drive/../ so files OUTSIDE the project root (relative returns ../..) still match patterns by basename — fail-closed
   return p
     .replace(/\\/g, "/")
     .replace(/^[a-z]:/i, "")
@@ -20,7 +23,9 @@ export function normalizePath(p: string): string {
 }
 
 export function globToRegex(glob: string): RegExp {
-  const n = normalizePath(glob);
+  let n = normalizePath(glob);
+  const withDir = n.endsWith("/**");
+  if (withDir) n = n.slice(0, -3);
   let out = "";
   for (let i = 0; i < n.length; i++) {
     const c = n[i];
@@ -30,15 +35,16 @@ export function globToRegex(glob: string): RegExp {
     } else if (c === "?") out += "[^/]";
     else out += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   }
-  return new RegExp("^" + out + "$", "i");
+  const prefix = glob.startsWith(".") && glob.includes("/") ? "(?:^|/)" : "^";
+  return new RegExp(prefix + out + (withDir ? "(?:/.*)?" : "") + "$", "i");
 }
 
 export function isSensitivePath(path: string, patterns: string[]): boolean {
   const rel = normalizePath(path);
+  if (rel.endsWith(".pub")) return false;
   for (const pat of patterns) {
     const re = globToRegex(pat);
     if (re.test(rel)) return true;
-    // for patterns without '/': also match when the file is in a subdir
     if (!pat.includes("/")) {
       const base = rel.split("/").pop()!;
       if (re.test(base)) return true;

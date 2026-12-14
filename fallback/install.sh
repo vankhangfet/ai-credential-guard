@@ -50,7 +50,7 @@ if not has(ups, "check-prompt"):
     ups.append({"hooks": [{"type": "command", "command": eng + " check-prompt --tool claude-code"}]})
 ptu = hooks.setdefault("PreToolUse", [])
 if not has(ptu, "check-file"):
-    ptu.append({"matcher": "Read|Glob|Grep", "hooks": [{"type": "command", "command": eng + " check-file --tool claude-code"}]})
+    ptu.append({"matcher": "Read|Glob|Grep|Edit|Write|MultiEdit|NotebookEdit|Bash", "hooks": [{"type": "command", "command": eng + " check-file --tool claude-code"}]})
 tmp = path + ".aiguard.tmp"
 open(tmp, "w", encoding="utf-8").write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 import os; os.replace(tmp, path)
@@ -80,7 +80,7 @@ if not has(ups, "check-prompt"):
     ups.append({"hooks": [{"type": "command", "command": eng + " check-prompt --tool codex"}]})
 ptu = hooks.setdefault("PreToolUse", [])
 if not has(ptu, "check-file"):
-    ptu.append({"matcher": "Edit|Write|apply_patch|mcp__.*", "hooks": [{"type": "command", "command": eng + " check-file --tool codex"}]})
+    ptu.append({"matcher": "Edit|Write|apply_patch|mcp__.*|Bash", "hooks": [{"type": "command", "command": eng + " check-file --tool codex"}]})
 tmp = path + ".aiguard.tmp"
 open(tmp, "w", encoding="utf-8").write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 import os; os.replace(tmp, path)

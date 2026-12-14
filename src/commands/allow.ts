@@ -2,6 +2,7 @@ import { flagValue } from "../util/argv";
 import { appendAuditEvent } from "../audit/log";
 import { grantBypass } from "../bypass/store";
 import { findProjectRoot } from "../root";
+import { candidateRels } from "../engine/relpath";
 
 export async function allow(argv: string[]): Promise<number> {
   const root = flagValue(argv, "--root") ?? process.cwd();
@@ -32,10 +33,11 @@ export async function allow(argv: string[]): Promise<number> {
     process.stderr.write("ai-guard: missing path, e.g. `ai-guard allow file .env --10m`\n");
     return 1;
   }
-  grantBypass(projectRoot, scope, path, minutes);
+  const rels = path ? [...new Set(candidateRels(projectRoot, path))] : [undefined];
+  for (const rel of rels) grantBypass(projectRoot, scope, rel, minutes);
   appendAuditEvent(projectRoot, {
     ts: new Date().toISOString(), tool: "user", event: "bypass", action: "bypass_granted",
-    scope, path, duration_min: minutes,
+    scope, path: rels[0], duration_min: minutes,
   });
   process.stdout.write(`ai-guard: allowed ${scope}${path ? " " + path : ""} for ${minutes} minutes (audit logged).\n`);
   return 0;

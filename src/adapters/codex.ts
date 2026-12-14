@@ -2,16 +2,14 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AdapterBase, InstallOptions, InstallResult } from "./types";
 import { readJson, writeJson } from "../util/json-config";
-import { appendMarkedSection, entriesWithMarker, stripMarkerEntries, templatePath, type HookEntry } from "./hooks-json";
+import { appendMarkedSection, entriesWithMarker, stripMarkerEntries, upsertMarkerEntry, templatePath, type HookEntry } from "./hooks-json";
 
 interface CodexHooks { description?: string; hooks?: Record<string, HookEntry[]>; [k: string]: unknown }
 
 const CMD_PROMPT = "npx --no-install ai-guard check-prompt --tool codex";
 const CMD_FILE = "npx --no-install ai-guard check-file --tool codex";
 
-// Codex tool names (official docs): file edits go through `apply_patch` (matcher accepts the Edit|Write alias),
-// MCP tools use their full name `mcp__filesystem__read_file`... — there is no lowercase "read|grep|glob" tool.
-const FILE_MATCHER = "Edit|Write|apply_patch|mcp__.*";
+const FILE_MATCHER = "Edit|Write|apply_patch|mcp__.*|Bash";
 
 export const codexAdapter: AdapterBase = {
   id: "codex",
@@ -27,10 +25,7 @@ export const codexAdapter: AdapterBase = {
       if (!entriesWithMarker(cfg.hooks.UserPromptSubmit, "check-prompt")) {
         cfg.hooks.UserPromptSubmit.push({ hooks: [{ type: "command", command: CMD_PROMPT }] });
       }
-      if (!entriesWithMarker(cfg.hooks.PreToolUse, "check-file")) {
-        cfg.hooks.PreToolUse.push({ matcher: FILE_MATCHER, hooks: [{ type: "command", command: CMD_FILE }] });
-      }
-      // Atomic install: compute the AGENTS.md content BEFORE mutating hooks.json.
+      upsertMarkerEntry(cfg.hooks.PreToolUse, "check-file", { matcher: FILE_MATCHER, hooks: [{ type: "command", command: CMD_FILE }] });
       const instruction = opts.instructions
         ? appendMarkedSection(
             join(root, "AGENTS.md"),

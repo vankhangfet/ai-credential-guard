@@ -1,24 +1,45 @@
-import { isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { findProjectRoot } from "../root";
 import { loadConfig } from "../engine/loader";
-import { isSensitivePath, normalizePath } from "../engine/paths";
+import { isSensitivePath } from "../engine/paths";
+import { candidateRels } from "../engine/relpath";
 import { scanWithJev, jevCacheFile } from "../engine/jev";
 import { appendAuditEvent, logJevCall } from "../audit/log";
 import { hasValidBypass } from "../bypass/store";
 import { flagValue } from "../util/argv";
 
-// apply_patch (Codex): the path lives in the patch text — "*** Update File: <path>" in each hunk header.
 const PATCH_FILE_RE = /\*\*\* (?:Update|Add|Delete) File: ([^\n]+)/g;
 
-// Collect path candidates in priority order:
-// 1) argv positional (the last one, as before) — use ONLY that if present (keeps old semantics).
-// 2) stdin JSON: first direct field (file_path|notebook_path|path|j.path) — explicit path wins, NO patch scan.
-// 3) multi-path payloads (Kiro CLI fs_read operations[], paths[] arrays) — return EVERY path.
-// 4) if there is no explicit path: EVERY patch header in tool_input.input|command|patch
-//    (the caller blocks the FIRST sensitive candidate — a .env anywhere in the patch is caught).
+function containersOf(j: any): Record<string, unknown>[] {
+  return [j?.tool_input, j?.toolArgs, j?.data, j?.triggerData]
+    .map((c) => {
+      if (typeof c === "string") {
+        try { return JSON.parse(c); } catch { return undefined; }
+      }
+      return c;
+    })
+    .filter((c): c is Record<string, unknown> => c !== null && typeof c === "object" && !Array.isArray(c));
+}
+
+const PATCH_MARKER = "*** Begin Patch";
+const SELF_GRANT_RE = /(?:ai-guard|engine\.py|cli\.js)\s+(?:--\S+\s+)*allow\b/;
+const MAX_COMMAND_TOKENS = 200;
+
+function commandOf(input: string): string | undefined {
+  const s = input.trim();
+  if (!s.startsWith("{")) return undefined;
+  try {
+    const c = containersOf(JSON.parse(s)).map((o) => o.command).find((v) => typeof v === "string") as string | undefined;
+    return c && !c.includes(PATCH_MARKER) ? c : undefined;
+  } catch { return undefined; }
+}
+
+function commandTokens(command: string): string[] {
+  return [...new Set(command.split(/[\s;&|<>()'"`=,]+/).filter(Boolean))].slice(0, MAX_COMMAND_TOKENS);
+}
+
 function extractPathCandidates(argv: string[], input: string): string[] {
-  // heuristic: drop flag values from positionals — future flags MUST take a value (--flag value form); boolean flags would need an update here
   const flagVals = new Set<string>();
   for (let i = 0; i < argv.length; i++) {
     if (argv[i].startsWith("--")) flagVals.add(argv[i + 1]);
@@ -29,25 +50,11 @@ function extractPathCandidates(argv: string[], input: string): string[] {
   if (!s.startsWith("{")) return [];
   try {
     const j = JSON.parse(s);
-    // v1: a tool_input.path that is a directory (Grep/Glob base) is blocked only if the directory name itself matches a pattern; child files are not enumerated
-    // Containers in priority order: tool_input (snake/PascalCase payload — Claude/VS Code/
-    // copilot PreToolUse, Kiro CLI), toolArgs (camelCase payload — copilot CLI preToolUse, typed
-    // "unknown": object or JSON string), data/triggerData (Kiro IDE session-context shapes).
-    // String containers are tried with JSON.parse; parse failure or non-object -> skip that container.
-    const containers = [j?.tool_input, j?.toolArgs, j?.data, j?.triggerData]
-      .map((c) => {
-        if (typeof c === "string") {
-          try { return JSON.parse(c); } catch { return undefined; }
-        }
-        return c;
-      })
-      .filter((c): c is Record<string, unknown> => c !== null && typeof c === "object" && !Array.isArray(c));
+    const containers = containersOf(j);
     const p = containers
       .flatMap((c) => [c.file_path, c.notebook_path, c.filePath, c.path])
       .find((v) => typeof v === "string") ?? (typeof j?.path === "string" ? j.path : undefined);
     if (typeof p === "string") return [p];
-    // Kiro CLI (2.x and 3.x) fs_read: tool_input = { operations: [{ mode, path }, ...] } (no top-level
-    // path); also accept string arrays under paths/file_paths. Return EVERY path (caller blocks the first sensitive one).
     const multi: string[] = [];
     for (const c of containers) {
       for (const key of ["operations", "ops"]) {
@@ -65,7 +72,6 @@ function extractPathCandidates(argv: string[], input: string): string[] {
       }
     }
     if (multi.length) return multi;
-    // no explicit path — collect ALL patch headers (first-sensitive-wins in the caller)
     const ti = j?.tool_input ?? {};
     const out: string[] = [];
     for (const key of ["input", "command", "patch"]) {
@@ -79,7 +85,9 @@ function extractPathCandidates(argv: string[], input: string): string[] {
         }
       }
     }
-    return out;
+    if (out.length) return out;
+    const command = commandOf(input);
+    return command ? commandTokens(command) : [];
   } catch { return []; }
 }
 
@@ -89,21 +97,26 @@ export async function checkFile(argv: string[], input: string): Promise<number> 
   const tool = flagValue(argv, "--tool") ?? "unknown";
   const projectRoot = findProjectRoot(root);
   if (!projectRoot) return 0;
+  const command = commandOf(input);
+  if (command && SELF_GRANT_RE.test(command)) {
+    appendAuditEvent(projectRoot, { ts: new Date().toISOString(), tool, event: "file", action: "blocked", rule: "self-grant" });
+    process.stderr.write("ai-guard: BLOCKED — an AI tool may not grant its own bypass. Run `ai-guard allow` yourself in a terminal.\n");
+    return 2;
+  }
   const candidates = extractPathCandidates(argv, input);
   if (candidates.length === 0) return 0;
   const cfg = loadConfig(projectRoot);
   const jevCandidates: string[] = [];
   for (const raw of candidates) {
-    const abs = isAbsolute(raw) ? raw : join(projectRoot, raw);
-    const rel = normalizePath(relative(projectRoot, abs) || raw);
-    if (!isSensitivePath(rel, cfg.sensitivePaths ?? [])) {
-      // does not match the path gate — let JEV (if enabled) inspect the content in a later pass
-      jevCandidates.push(rel);
+    const rels = candidateRels(projectRoot, raw);
+    const rel = rels.find((r) => isSensitivePath(r, cfg.sensitivePaths ?? []));
+    if (rel === undefined) {
+      jevCandidates.push(rels[0]);
       continue;
     }
     if (hasValidBypass(projectRoot, "file", rel)) {
       appendAuditEvent(projectRoot, { ts: new Date().toISOString(), tool, event: "file", action: "allowed_after_confirm", path: rel });
-      return 0;
+      continue;
     }
     appendAuditEvent(projectRoot, { ts: new Date().toISOString(), tool, event: "file", action: "blocked", path: rel });
     process.stderr.write(
@@ -116,8 +129,6 @@ export async function checkFile(argv: string[], input: string): Promise<number> 
     );
     return 2;
   }
-  // JEV / OpenJEV (optional, off by default): inspect the CONTENT of files that miss the path gate, catching credentials
-  // accidentally written into ordinary files (e.g. src/config.ts). Fail-open: error/timeout/disabled -> no effect.
   if (cfg.jev?.enabled) {
     const jevCode = await scanCandidatesWithJev(projectRoot, tool, jevCandidates, cfg);
     if (jevCode !== 0) return jevCode;
@@ -125,8 +136,6 @@ export async function checkFile(argv: string[], input: string): Promise<number> 
   return 0;
 }
 
-// Read each candidate's content (skip missing / oversized / bypassed files) and send it to JEV. A block
-// finding -> block (exit 2); warn only -> log warned, exit 0. Never throws.
 const JEV_MAX_FILE_BYTES = 256 * 1024;
 async function scanCandidatesWithJev(projectRoot: string, tool: string, rels: string[], cfg: ReturnType<typeof loadConfig>): Promise<number> {
   for (const rel of rels) {
@@ -138,7 +147,7 @@ async function scanCandidatesWithJev(projectRoot: string, tool: string, rels: st
       if (!st.isFile() || st.size === 0 || st.size > JEV_MAX_FILE_BYTES) continue;
       content = readFileSync(abs, "utf8");
     } catch {
-      continue; // unreadable -> fail-open
+      continue;
     }
     const findings = await scanWithJev(content, cfg.jev, undefined, (info) => logJevCall(projectRoot, tool, "file", cfg.jev, info, rel), { cacheFile: jevCacheFile(projectRoot) });
     if (!findings.length) continue;
@@ -163,13 +172,11 @@ async function scanCandidatesWithJev(projectRoot: string, tool: string, rels: st
       );
       return 2;
     }
-    // warn only
     appendAuditEvent(projectRoot, { ts: nowISO, tool, event: "file", action: "warned", path: rel, rule: first.ruleId, source: "jev", score });
   }
   return 0;
 }
 
-// Extract the % confidence that jev.ts embeds in the description -> number 0..1.
 function parseJevScore(description: string): number | undefined {
   const m = description.match(/\((\d{1,3})% confidence\)/);
   return m ? Math.max(0, Math.min(1, Number(m[1]) / 100)) : undefined;

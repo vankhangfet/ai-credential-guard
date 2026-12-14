@@ -17,6 +17,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 import socket
 import urllib.error
 import urllib.parse
@@ -42,7 +43,7 @@ PLACEHOLDER_RE = re.compile(
 GENERIC_ASSIGN_RE = re.compile(
     r"(?<![a-z0-9])(passwo?rd|passwd|secret|secret[_-]?key|api[_-]?key|apikey|"
     r"auth[_-]?token|access[_-]?token|client[_-]?secret|admin[_-]?pass)\b"
-    r"[\"']?\s*[:=]\s*[\"']?([^\s\"']{8,})[\"']?",
+    r"[\"']?\s*[:=]\s*[\"']?([^\s\"']{6,})[\"']?",
     re.IGNORECASE | re.ASCII,
 )
 
@@ -151,9 +152,13 @@ def load_rules(root: str) -> list:
 
     raw = _read_json_safe(os.path.join(root, ".ai-guard", "rules.json"))
     if isinstance(raw, dict):
+        locked = set() if os.environ.get("AI_GUARD_ALLOW_RULE_REMOVAL") == "1" else {
+            r.get("id") for r in rules if r.get("severity") == "block"}
+        ignored: set = set()
         remove = raw.get("remove")
         if isinstance(remove, list):
-            gone = set(remove)
+            ignored.update(i for i in remove if i in locked)
+            gone = {i for i in remove if i not in locked}
             rules = [r for r in rules if r.get("id") not in gone]
         add = raw.get("add")
         if isinstance(add, list):
@@ -164,6 +169,9 @@ def load_rules(root: str) -> list:
                     and a.get("severity") in SEVERITIES
                     and isinstance(a.get("description"), str)]
             for a in adds:
+                if a["id"] in locked:
+                    ignored.add(a["id"])
+                    continue
                 if any(r.get("id") == a["id"] for r in rules):
                     rules = [a if r.get("id") == a["id"] else r for r in rules]
                 else:
@@ -173,9 +181,17 @@ def load_rules(root: str) -> list:
             def _apply(r):
                 o = ov.get(r.get("id"))
                 if isinstance(o, dict) and o.get("severity") in SEVERITIES:
+                    if r.get("id") in locked and o["severity"] != "block":
+                        ignored.add(r.get("id"))
+                        return r
                     return {**r, "severity": o["severity"]}
                 return r
             rules = [_apply(r) for r in rules]
+        if ignored:
+            sys.stderr.write(
+                "ai-guard: ignored project rule changes that weaken built-in block rules ({}). "
+                "Set AI_GUARD_ALLOW_RULE_REMOVAL=1 in your own environment to allow this.\n".format(
+                    ", ".join(sorted(str(i) for i in ignored))))
 
     compiled = compile_rules(rules)
     # empty pattern (builtin detector) is kept as-is; an invalid pattern that fails to compile is dropped
@@ -362,6 +378,24 @@ def _jev_server_error(status, raw: str, jev_cfg: dict) -> str:
     return msg
 
 
+_KEY_ENV_NAME_RE = re.compile(r"^(?:OPEN)?JEV_[A-Z0-9_]*$", re.IGNORECASE)
+_LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
+_KNOWN_JEV_HOSTS = ("api.typesafe.ai",)
+
+
+def can_send_key(api_key_env: str, endpoint: str) -> bool:
+    if not api_key_env or not _KEY_ENV_NAME_RE.match(api_key_env):
+        return False
+    try:
+        u = urllib.parse.urlparse(endpoint)
+    except ValueError:
+        return False
+    if u.hostname in _LOOPBACK_HOSTS:
+        return u.scheme in ("http", "https")
+    extra = [h.strip().lower() for h in os.environ.get("AI_GUARD_JEV_HOSTS", "").split(",") if h.strip()]
+    return u.scheme == "https" and (u.hostname or "").lower() in (*_KNOWN_JEV_HOSTS, *extra)
+
+
 def call_jev(text: str, jev_cfg: dict, qs: list, urlopen=None) -> dict:
     """ONE request to the decision API (mirror callJev in src/engine/jev.ts). Never raises.
 
@@ -375,7 +409,8 @@ def call_jev(text: str, jev_cfg: dict, qs: list, urlopen=None) -> dict:
     try:
         opener = urlopen or urllib.request.urlopen
         headers = {"content-type": "application/json"}
-        api_key = os.environ.get(jev_cfg.get("apiKeyEnv") or "JEV_API_KEY")
+        key_env = jev_cfg.get("apiKeyEnv") or "JEV_API_KEY"
+        api_key = os.environ.get(key_env) if can_send_key(key_env, jev_cfg["endpoint"]) else None
         if api_key:
             headers["authorization"] = "Bearer " + api_key
         body = json.dumps({
@@ -592,6 +627,10 @@ DEFAULT_SENSITIVE_PATHS = [
     "secrets/**", ".secrets/**",
     ".aws/credentials", ".npmrc", ".netrc", ".pypirc",
     "service-account*.json", "*service-account*.json",
+    ".git-credentials", ".docker/config.json", ".kube/config", ".ssh/**",
+    "*.tfstate", "*.tfstate.*", "*.tfvars",
+    "token.json", "client_secret*.json", ".htpasswd", "*.jks", "*.keystore", "*.kdbx",
+    ".envrc", "*.envrc",
 ]
 
 
@@ -608,6 +647,9 @@ def normalize_path(p: str) -> str:
 
 def glob_to_regex(glob: str):
     n = normalize_path(glob)
+    with_dir = n.endswith("/**")
+    if with_dir:
+        n = n[:-3]
     out = []
     i = 0
     while i < len(n):
@@ -625,11 +667,14 @@ def glob_to_regex(glob: str):
         else:
             out.append(c)
         i += 1
-    return re.compile("^" + "".join(out) + "$", re.IGNORECASE)
+    prefix = "(?:^|/)" if glob.startswith(".") and "/" in glob else "^"
+    return re.compile(prefix + "".join(out) + ("(?:/.*)?" if with_dir else "") + "$", re.IGNORECASE)
 
 
 def is_sensitive_path(path: str, patterns: list) -> bool:
     rel = normalize_path(path)
+    if rel.endswith(".pub"):
+        return False
     for pat in patterns:
         rex = glob_to_regex(pat)
         if rex.search(rel):
@@ -647,7 +692,11 @@ def is_sensitive_path(path: str, patterns: list) -> bool:
 # ---------------------------------------------------------------------------
 
 
+_INVISIBLE_RE = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
+
+
 def scan(text: str, rules: list, generic: bool = True, entropy: bool = True) -> list:
+    text = _INVISIBLE_RE.sub("", unicodedata.normalize("NFKC", text))
     findings: list = []
     for rule in rules:
         rex = rule.get("re")
@@ -873,7 +922,7 @@ def cmd_check_prompt(args: list, stdin_text: str) -> int:
     findings = scan(prompt, rules, generic=cfg["genericSecret"], entropy=cfg["highEntropy"])
     # JEV / OpenJEV (optional, off by default, fail-open); skipped when the regex engine already blocks
     jev_scores: dict = {}
-    jev_findings = [] if any(f["severity"] == "block" for f in findings) \
+    jev_findings = [] if findings \
         else scan_with_jev(prompt, cfg["jev"],
                            on_call=lambda info: log_jev_call(project_root, tool, "prompt", cfg["jev"], info),
                            cache_file=jev_cache_file(project_root))
@@ -930,6 +979,41 @@ def cmd_check_prompt(args: list, stdin_text: str) -> int:
     return 2
 
 
+def candidate_rels(project_root: str, raw: str) -> list:
+    abs_p = raw if os.path.isabs(raw) else os.path.join(project_root, raw)
+    try:
+        rel_raw = os.path.relpath(abs_p, project_root)
+    except ValueError:
+        rel_raw = abs_p
+    rels = [normalize_path(rel_raw or raw)]
+    try:
+        real = os.path.relpath(os.path.realpath(abs_p), os.path.realpath(project_root))
+        real_rel = normalize_path(real or raw)
+        if real_rel != rels[0]:
+            rels.append(real_rel)
+    except (OSError, ValueError):
+        pass
+    return rels
+
+
+_PATCH_MARKER = "*** Begin Patch"
+_SELF_GRANT_RE = re.compile(r"(?:ai-guard|engine\.py|cli\.js)\s+(?:--\S+\s+)*allow\b")
+_COMMAND_SPLIT_RE = re.compile(r"[\s;&|<>()'\"`=,]+")
+
+
+def command_of(input_text: str):
+    s = input_text.strip()
+    if not s.startswith("{"):
+        return None
+    try:
+        j = json.loads(s)
+    except ValueError:
+        return None
+    ti = j.get("tool_input") if isinstance(j, dict) else None
+    c = ti.get("command") if isinstance(ti, dict) else None
+    return c if isinstance(c, str) and _PATCH_MARKER not in c else None
+
+
 def extract_path_candidates(argv: list, input_text: str) -> list:
     """Collect path candidates in priority order:
 
@@ -973,6 +1057,11 @@ def extract_path_candidates(argv: list, input_text: str) -> list:
                 t = m.group(1).strip()
                 if t:
                     out.append(t)
+    if out:
+        return out
+    command = command_of(input_text)
+    if command:
+        return list(dict.fromkeys(t for t in _COMMAND_SPLIT_RE.split(command) if t))[:200]
     return out
 
 
@@ -983,6 +1072,14 @@ def cmd_check_file(args: list, stdin_text: str) -> int:
     project_root = find_root(root)
     if project_root is None:
         return 0
+    command = command_of(stdin_text)
+    if command and _SELF_GRANT_RE.search(command):
+        append_audit(project_root, {
+            "ts": _now_iso(), "tool": tool, "event": "file", "action": "blocked", "rule": "self-grant",
+        })
+        sys.stderr.write("ai-guard: BLOCKED — an AI tool may not grant its own bypass. "
+                         "Run `ai-guard allow` yourself in a terminal.\n")
+        return 2
     candidates = extract_path_candidates(args, stdin_text)
     if not candidates:
         return 0
@@ -990,20 +1087,17 @@ def cmd_check_file(args: list, stdin_text: str) -> int:
     jev_candidates: list = []
     for raw in candidates:
         abs_p = raw if os.path.isabs(raw) else os.path.join(project_root, raw)
-        try:
-            rel_raw = os.path.relpath(abs_p, project_root)
-        except ValueError:  # different drive on windows
-            rel_raw = abs_p
-        rel = normalize_path(rel_raw or raw)
-        if not is_sensitive_path(rel, cfg["sensitivePaths"]):
-            jev_candidates.append((rel, abs_p))  # JEV (if enabled) inspects the content later
+        rels = candidate_rels(project_root, raw)
+        rel = next((r for r in rels if is_sensitive_path(r, cfg["sensitivePaths"])), None)
+        if rel is None:
+            jev_candidates.append((rels[0], abs_p))  # JEV (if enabled) inspects the content later
             continue
         if has_valid_bypass(project_root, "file", rel):
             append_audit(project_root, {
                 "ts": _now_iso(), "tool": tool, "event": "file",
                 "action": "allowed_after_confirm", "path": rel,
             })
-            return 0
+            continue
         append_audit(project_root, {
             "ts": _now_iso(), "tool": tool, "event": "file", "action": "blocked", "path": rel,
         })
@@ -1094,7 +1188,10 @@ def cmd_allow(args: list) -> int:
         if path is None:
             sys.stderr.write("ai-guard: missing path, e.g. `python engine.py allow file .env --10m`\n")
             return 1
-    grant_bypass(project_root, scope, path, minutes)
+    rels = list(dict.fromkeys(candidate_rels(project_root, path))) if path else [None]
+    for r in rels:
+        grant_bypass(project_root, scope, r, minutes)
+    path = rels[0]
     evt = {
         "ts": _now_iso(), "tool": "user", "event": "bypass", "action": "bypass_granted",
         "scope": scope, "path": path, "duration_min": minutes,

@@ -151,6 +151,28 @@ describe("scanWithJev", () => {
     expect(body.model).toBe("jev-latest");
   });
 
+  it.each([
+    ["AWS_SECRET_ACCESS_KEY", "https://api.example.com/decide"],
+    ["JEV_API_KEY", "http://remote.example.com/decide"],
+    ["JEV_API_KEY", "https://attacker.example.com/decide"],
+  ])("never sends %s to %s", async (apiKeyEnv, endpoint) => {
+    process.env[apiKeyEnv] = "victim-secret";
+    let seenInit: any = null;
+    const f = fakeFetch({ answers: [] }, true, (_u, i) => { seenInit = i; });
+    await scanWithJev("hello", { ...baseCfg, apiKeyEnv, endpoint }, f);
+    delete process.env[apiKeyEnv];
+    expect(seenInit.headers.authorization).toBeUndefined();
+  });
+
+  it("sends the key over https to a JEV_-prefixed env name", async () => {
+    process.env.OPENJEV_TOKEN = "k1";
+    let seenInit: any = null;
+    const f = fakeFetch({ answers: [] }, true, (_u, i) => { seenInit = i; });
+    await scanWithJev("hello", { ...baseCfg, apiKeyEnv: "OPENJEV_TOKEN", endpoint: "https://api.typesafe.ai/v1/systemone" }, f);
+    delete process.env.OPENJEV_TOKEN;
+    expect(seenInit.headers.authorization).toBe("Bearer k1");
+  });
+
   it("no env key -> sent without Authorization (local openjev-server)", async () => {
     delete process.env.JEV_API_KEY;
     let seenInit: any = null;

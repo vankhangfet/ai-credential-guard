@@ -18,17 +18,33 @@ export function loadRules(projectRoot: string): CompiledRule[] {
   const raw = readJsonSafe(join(projectRoot, ".ai-guard", "rules.json")) as ProjectRules | null;
   let rules: Rule[] = [...builtInRules];
   if (raw) {
+    const locked = process.env.AI_GUARD_ALLOW_RULE_REMOVAL === "1"
+      ? new Set<string>()
+      : new Set(builtInRules.filter((r) => r.severity === "block").map((r) => r.id));
+    const ignored = new Set<string>();
     if (Array.isArray(raw.remove)) {
-      const gone = new Set(raw.remove);
+      for (const id of raw.remove) if (locked.has(id)) ignored.add(id);
+      const gone = new Set(raw.remove.filter((id) => !locked.has(id)));
       rules = rules.filter((r) => !gone.has(r.id));
     }
     if (Array.isArray(raw.add)) {
       const adds = raw.add.filter((r) => r && typeof r.id === "string" && typeof r.pattern === "string" && (r.severity === "block" || r.severity === "warn") && typeof r.description === "string");
-      for (const a of adds) rules = rules.some((r) => r.id === a.id) ? rules.map((r) => (r.id === a.id ? a : r)) : [...rules, a];
+      for (const a of adds) {
+        if (locked.has(a.id)) { ignored.add(a.id); continue; }
+        rules = rules.some((r) => r.id === a.id) ? rules.map((r) => (r.id === a.id ? a : r)) : [...rules, a];
+      }
     }
     const ov = raw.override;
     if (ov) {
-      rules = rules.map((r) => (ov[r.id]?.severity === "block" || ov[r.id]?.severity === "warn" ? { ...r, severity: ov[r.id].severity! } : r));
+      rules = rules.map((r) => {
+        const sev = ov[r.id]?.severity;
+        if (sev !== "block" && sev !== "warn") return r;
+        if (locked.has(r.id) && sev !== "block") { ignored.add(r.id); return r; }
+        return { ...r, severity: sev };
+      });
+    }
+    if (ignored.size) {
+      process.stderr.write(`ai-guard: ignored project rule changes that weaken built-in block rules (${[...ignored].join(", ")}). Set AI_GUARD_ALLOW_RULE_REMOVAL=1 in your own environment to allow this.\n`);
     }
   }
   return compileRules(rules).filter((r) => (r.pattern === "" ? true : !!r.re));
@@ -44,8 +60,6 @@ export function loadConfig(projectRoot: string): AiGuardConfig {
   };
 }
 
-// JEV is OFF by default: enabled only when enabled===true AND a valid endpoint exists. Out-of-range values
-// are clamped to a safe default. Never throws — a bad config -> returns disabled (fail-open).
 function normalizeJevConfig(j: JevConfig | undefined): JevConfig {
   if (!j || typeof j !== "object") return { enabled: false };
   const endpoint = typeof j.endpoint === "string" ? j.endpoint.trim() : "";

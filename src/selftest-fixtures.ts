@@ -1,10 +1,8 @@
-// Fixtures shared by the runtime self-test (src/commands/self-test) and the test suite.
-// Placed in src/ (not tests/) so the dist build does not have to import back into the tests dir.
 export interface Fixture {
   name: string;
   input: string;
-  expectRule?: string;   // ruleId must appear in findings (if set)
-  expectBlocked: boolean; // is there a finding with severity=block?
+  expectRule?: string;
+  expectBlocked: boolean;
 }
 
 export const FIXTURES: Fixture[] = [
