@@ -13,9 +13,6 @@ const DEFAULT_CONFIG = {
   sensitivePaths: null,
   genericSecret: true,
   highEntropy: true,
-  // Optional: JEV / OpenJEV (or a compatible openjev-server) — decision API second opinion.
-  // OFF by default. To enable: enabled=true + endpoint; the API key is read from the env var apiKeyEnv
-  // (do NOT store the key in this file). mode="warn"|"block", threshold 0..1.
   jev: {
     enabled: false,
     endpoint: "",
@@ -24,7 +21,7 @@ const DEFAULT_CONFIG = {
     mode: "warn",
     threshold: 0.8,
     timeoutMs: 5000,
-    questionType: "noul", // set "choice" for gateways that reject noul (unsupported_question_type)
+    questionType: "noul",
   },
 };
 
@@ -48,7 +45,6 @@ export async function init(argv: string[], _input: string): Promise<number> {
     return 1;
   }
 
-  // 1) .ai-guard structure
   mkdirSync(join(root, ".ai-guard", "logs"), { recursive: true });
   mkdirSync(join(root, ".ai-guard", ".bypass"), { recursive: true });
   const rulesFile = join(root, ".ai-guard", "rules.json");
@@ -56,19 +52,16 @@ export async function init(argv: string[], _input: string): Promise<number> {
   if (!existsSync(rulesFile)) writeFileSync(rulesFile, JSON.stringify(DEFAULT_RULES, null, 2) + "\n");
   if (!existsSync(configFile)) writeFileSync(configFile, JSON.stringify(DEFAULT_CONFIG, null, 2) + "\n");
 
-  // 2) .gitignore
   const giPath = join(root, ".gitignore");
   const gi = existsSync(giPath) ? readFileSync(giPath, "utf8") : "";
   const additions = [".ai-guard/logs/", ".ai-guard/.bypass/"].filter((l) => !gi.includes(l));
   if (additions.length) appendFileSync(giPath, (gi && !gi.endsWith("\n") ? "\n" : "") + "# ai-guard\n" + additions.join("\n") + "\n");
 
-  // 3) install adapters
   const results: InstallResult[] = [];
   for (const a of detected) {
     results.push(a.install(root, { instructions: !noInstructions }));
   }
 
-  // 4) summary
   console.log("ai-guard: initialized.");
   for (const r of results) console.log(`  ${r.ok ? "✓" : "✗"} ${r.adapter}: ${r.detail}`);
   console.log("  Rule config: .ai-guard/rules.json — audit log: .ai-guard/logs/");

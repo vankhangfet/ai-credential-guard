@@ -3,14 +3,6 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { maskSecret } from "./mask";
 
-// JEV / OpenJEV integration (and any compatible openjev-server): a "decision API" that takes unstructured
-// state (text) + a list of questions and returns a calibrated probability (0..1) per question. We ask 2 questions:
-//   - credential: does the text contain a real credential/secret?
-//   - exfiltration: is the text an attempt at unauthorized file access / leakage / prompt injection?
-// Each question with probability >= threshold -> yields 1 Finding (severity = cfg.mode). This module NEVER
-// throws: any error (network, timeout, config, parse) -> returns [] (fail-open), matching the tool's invariant.
-
-// Questions sent to the decision API. The id is used as the Finding's ruleId (traceable in the audit log).
 const QUESTIONS: { id: string; question: string; yes: string; no: string; description: string }[] = [
   {
     id: "jev-credential",
@@ -28,11 +20,6 @@ const QUESTIONS: { id: string; question: string; yes: string; no: string; descri
   },
 ];
 
-// Payload per the System One / Decisions API contract (POST /v1/systemone):
-//   { model, state, questions: { <id>: { type: "noul" | "choice", instructions, criteria } } }
-// "noul" = yes/no question; response: answers.<id> = { type: "noul", noul: <P(yes) 0..1> }.
-// "choice" (for gateways that only accept choice) = options "yes"/"no"; response:
-//   answers.<id> = { type: "choice", choice, confidence, probabilities: { yes, no } } -> P(yes) = probabilities.yes.
 type JevRequestQuestion =
   | { type: "noul"; instructions: string; criteria: { true: string; false: string } }
   | { type: "choice"; instructions: string; criteria: { yes: string; no: string } };
@@ -42,42 +29,33 @@ interface JevRequest {
   questions: Record<string, JevRequestQuestion>;
 }
 
-const DEFAULT_MODEL = "jev-latest"; // model is a required API field; the user can override via cfg.model
+const DEFAULT_MODEL = "jev-latest";
 
-/**
- * Outcome of ONE request to the decision API — reported to the caller's onCall hook so it can be written to the
- * audit log. Deliberately carries NO request text, NO raw response body on success (a server could echo the
- * state back) and NO API key: only metadata, the per-question scores and the server's error message.
- */
 export interface JevCallInfo {
-  ok: boolean;                     // true = HTTP 2xx and at least one score parsed
-  status?: number;                 // HTTP status (absent when the request never got a response)
-  ms: number;                      // round-trip time
-  scores?: Record<string, number>; // P(yes) per question id that was parsed
-  answers?: string;                // JSON of the response "answers" object only (truncated), on success
-  error?: string;                  // human-readable failure reason (server message, timeout, network, shape)
-  inputChars: number;              // length of the evaluated text (the text itself is never logged)
-  questionType: QuestionType;      // question type actually sent in this request
-  fallbackFrom?: QuestionType;     // set on the automatic retry after the server rejected this type
+  ok: boolean;
+  status?: number;
+  ms: number;
+  scores?: Record<string, number>;
+  answers?: string;
+  error?: string;
+  inputChars: number;
+  questionType: QuestionType;
+  fallbackFrom?: QuestionType;
 }
 export type JevCallHook = (info: JevCallInfo) => void;
 type QuestionType = "noul" | "choice";
 
-/** Options that need the project root (the hooks and doctor pass them). */
 export interface JevRunOptions {
-  // file remembering which question type works per endpoint+model (auto-detected); omit to disable the cache
   cacheFile?: string;
 }
 
-// Cache lives in the logs dir: already gitignored by `init`, and wiped together with the logs by `uninstall --purge`.
 export function jevCacheFile(projectRoot: string): string {
   return join(projectRoot, ".ai-guard", "logs", ".jev-question-type.json");
 }
 
-// endpoint without userinfo / query string (never persist a credential embedded in the URL) + model
 function cacheKey(cfg: JevConfig): string {
   let ep = cfg.endpoint ?? "";
-  try { const u = new URL(ep); ep = `${u.protocol}//${u.host}${u.pathname}`; } catch { /* keep as-is */ }
+  try { const u = new URL(ep); ep = `${u.protocol}//${u.host}${u.pathname}`; } catch { }
   return `${ep}|${cfg.model || DEFAULT_MODEL}`;
 }
 
@@ -93,15 +71,13 @@ function writeCachedType(file: string | undefined, key: string, type: QuestionTy
   if (!file) return;
   try {
     let data: Record<string, unknown> = {};
-    try { data = JSON.parse(readFileSync(file, "utf8")); } catch { /* new file */ }
+    try { data = JSON.parse(readFileSync(file, "utf8")); } catch { }
     data[key] = type;
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify(data, null, 2) + "\n");
-  } catch { /* cache is an optimisation only */ }
+  } catch { }
 }
 
-// The server rejected the question TYPE (e.g. 400 unsupported_question_type "Only question type 'choice' is
-// supported.") — the only failure where retrying with the other type can help.
 function isUnsupportedQuestionType(info: JevCallInfo): boolean {
   return info.status === 400 && /question[ _-]?type/i.test(info.error ?? "");
 }
@@ -119,14 +95,33 @@ function buildQuestions(cfg: JevConfig, qs: typeof QUESTIONS): Record<string, Je
   return out;
 }
 
-// Single place that talks to the server; shared by scanWithJev (hooks) and probeJev (doctor). Never throws.
+const KEY_ENV_NAME_RE = /^(?:OPEN)?JEV_[A-Z0-9_]*$/i;
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+const KNOWN_JEV_HOSTS = ["api.typesafe.ai"];
+
+function trustedRemoteHosts(): Set<string> {
+  const extra = (process.env.AI_GUARD_JEV_HOSTS ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+  return new Set([...KNOWN_JEV_HOSTS, ...extra]);
+}
+
+export function canSendKey(apiKeyEnv: string | undefined, endpoint: string): boolean {
+  if (!apiKeyEnv || !KEY_ENV_NAME_RE.test(apiKeyEnv)) return false;
+  try {
+    const u = new URL(endpoint);
+    if (LOOPBACK_HOSTS.has(u.hostname)) return u.protocol === "https:" || u.protocol === "http:";
+    return u.protocol === "https:" && trustedRemoteHosts().has(u.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 async function callJev(
   state: string,
   cfg: JevConfig & { endpoint: string },
   qs: typeof QUESTIONS,
   fetchImpl: typeof fetch,
 ): Promise<JevCallInfo> {
-  const apiKey = cfg.apiKeyEnv ? process.env[cfg.apiKeyEnv] : undefined;
+  const apiKey = canSendKey(cfg.apiKeyEnv, cfg.endpoint) ? process.env[cfg.apiKeyEnv!] : undefined;
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (apiKey) headers["authorization"] = `Bearer ${apiKey}`;
   const body: JevRequest = { model: cfg.model || DEFAULT_MODEL, state, questions: buildQuestions(cfg, qs) };
@@ -172,12 +167,9 @@ async function callJev(
 }
 
 function report(onCall: JevCallHook | undefined, info: JevCallInfo): void {
-  try { onCall?.(info); } catch { /* logging must never break the check */ }
+  try { onCall?.(info); } catch { }
 }
 
-// Question-type auto-detection. Start with the remembered type for this endpoint+model (cache), else the configured
-// one (default "noul"). If the server rejects the TYPE, retry ONCE with the other type; when that works, remember
-// it so later checks (each hook is a new process) go straight to the working type. Every request is reported.
 async function callWithFallback(
   state: string,
   cfg: JevConfig & { endpoint: string },
@@ -199,14 +191,6 @@ async function callWithFallback(
   return retry;
 }
 
-/**
- * Runs the JEV decision API on a piece of text. Returns Finding[] (possibly empty). Never throws.
- * @param text   content to evaluate (a prompt, or file content)
- * @param cfg    JevConfig already normalized by loadConfig
- * @param fetchImpl  injectable for tests (defaults to Node >=20 global fetch)
- * @param onCall     called once per request with the outcome (used for audit logging)
- * @param opts       cacheFile for question-type auto-detection (see callWithFallback)
- */
 export async function scanWithJev(
   text: string,
   cfg: JevConfig | undefined,
@@ -218,7 +202,7 @@ export async function scanWithJev(
   const threshold = cfg.threshold ?? 0.8;
   const severity = cfg.mode ?? "warn";
   const info = await callWithFallback(text, { ...cfg, endpoint: cfg.endpoint }, QUESTIONS, fetchImpl, onCall, opts);
-  if (!info.ok || !info.scores) return []; // any failure -> fail-open (already reported via onCall)
+  if (!info.ok || !info.scores) return [];
 
   const findings: Finding[] = [];
   for (const q of QUESTIONS) {
@@ -228,7 +212,6 @@ export async function scanWithJev(
         ruleId: q.id,
         severity,
         description: `${q.description} (${Math.round(score * 100)}% confidence)`,
-        // no raw secret to mask — the preview is a source label + score; keeps the "never leak the value" invariant
         preview: maskSecret(`jev:${q.id}:${score.toFixed(2)}`),
       });
     }
@@ -236,11 +219,6 @@ export async function scanWithJev(
   return findings;
 }
 
-/**
- * Connectivity probe for `doctor`: sends ONE request with a fixed benign text and reports the raw outcome
- * (HTTP status + the server's error message). scanWithJev fails open, so without this a missing key (401),
- * a wrong model or an unsupported question type would only be visible in the audit log. Never throws.
- */
 export async function probeJev(
   cfg: JevConfig | undefined,
   fetchImpl: typeof fetch = fetch,
@@ -266,12 +244,6 @@ export async function probeJev(
   return { ok: false, detail: prefix ? `${prefix}: ${info.error}` : info.error ?? "unknown error" };
 }
 
-// Extract the "yes" probability for a question from the response. Supports multiple shapes because openjev-server
-// and hosted JEV differ in field names. Order tried:
-//   1) answers/results/decisions/questions: array or map keyed by id, each item having
-//      probability | score | confidence | p_yes | probabilities.yes | choice+probability.
-//   2) direct map id -> number or id -> {…}.
-// No match -> null (that question is skipped).
 function extractYesProbability(data: unknown, id: string): number | null {
   if (!data || typeof data !== "object") return null;
   const root = data as Record<string, unknown>;
@@ -285,7 +257,6 @@ function extractYesProbability(data: unknown, id: string): number | null {
   return null;
 }
 
-// Pick the item matching id from a container (array with .id/.question_id/.key, or an object keyed by id).
 function pickById(container: unknown, id: string): unknown {
   if (Array.isArray(container)) {
     return container.find((x) => {
@@ -301,16 +272,13 @@ function pickById(container: unknown, id: string): unknown {
   return undefined;
 }
 
-// Convert an item (number | {probability|score|confidence|p_yes|probabilities{yes}|choice}) -> P(yes).
 function coerceYesProbability(item: unknown): number | null {
   if (typeof item === "number") return clamp01(item);
   if (!item || typeof item !== "object") return null;
   const o = item as Record<string, unknown>;
 
-  // official contract: { type: "noul", noul: P(yes) }
   if (typeof o.noul === "number" && !Number.isNaN(o.noul)) return clamp01(o.noul);
 
-  // probabilities: {yes: x, no: y} or {"true": x}
   const probs = o.probabilities ?? o.scores;
   if (probs && typeof probs === "object") {
     const po = probs as Record<string, unknown>;
@@ -320,16 +288,13 @@ function coerceYesProbability(item: unknown): number | null {
     if (no !== null) return clamp01(1 - no);
   }
 
-  // direct probability field
   const direct = firstNumber(o.p_yes, o.probability, o.score, o.confidence);
   if (direct !== null) {
-    // if there is an explicit choice that is "no"/false, the probability belongs to "no" -> invert
     const choice = typeof o.choice === "string" ? o.choice.toLowerCase() : typeof o.answer === "string" ? o.answer.toLowerCase() : undefined;
     if (choice === "no" || choice === "false" || o.answer === false) return clamp01(1 - direct);
     return clamp01(direct);
   }
 
-  // only a boolean choice, no probability -> treat yes=1 / no=0
   if (typeof o.answer === "boolean") return o.answer ? 1 : 0;
   if (typeof o.choice === "string") {
     const c = o.choice.toLowerCase();

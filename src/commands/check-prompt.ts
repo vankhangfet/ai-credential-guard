@@ -13,36 +13,27 @@ export function extractPrompt(input: string): string | null {
   if (s.startsWith("{")) {
     try {
       const j = JSON.parse(s);
-      // Extended alias keys for Kiro UserPromptSubmit (user-verified: prompt text findable
-      // under prompt|userPrompt|message|text|input|content, and nested data.prompt|triggerData.prompt
-      // for kiro shape #10346) — SUPERSET of fallback/engine.py: Kiro's nested shape exists
-      // only in TS because the fallback only serves Claude Code/Codex.
       const p = [j?.prompt, j?.input, j?.message, j?.text, j?.userPrompt, j?.content, j?.data?.prompt, j?.triggerData?.prompt].find((v) => typeof v === "string");
-      // Valid JSON but NO alias field is a string (hook payload uses unusual field names) ->
-      // fall through and scan RAW: the prompt/secret still appears verbatim in the JSON text (fallback
-      // for alias-miss; the cline UserPromptSubmit shim passes raw stdin through unchanged).
       if (typeof p === "string") return p;
-    } catch { /* fallthrough */ }
+    } catch { }
   }
-  return s; // raw text (or raw JSON with no alias field)
+  return s;
 }
 
 export async function checkPrompt(argv: string[], input: string): Promise<number> {
   const rootArg = flagValue(argv, "--root");
   const root = rootArg !== undefined ? rootArg : process.cwd();
   const tool = flagValue(argv, "--tool") ?? "unknown";
-  const warnOnly = argv.includes("--warn-only"); // boolean flag — use includes, NOT flagValue (flagValue takes the value of the next flag)
+  const warnOnly = argv.includes("--warn-only");
   const prompt = extractPrompt(input);
   if (!prompt) return 0;
   const projectRoot = findProjectRoot(root);
-  if (!projectRoot) return 0; // not initialized -> fail-open
+  if (!projectRoot) return 0;
   const cfg = loadConfig(projectRoot);
   const rules = loadRules(projectRoot);
   const findings = scanText(prompt, rules, cfg);
-  // JEV / OpenJEV (optional, off by default): second opinion from the decision API. Fully fail-open —
-  // error/timeout -> [] -> no behavior change. JEV findings merge into the block/warn/bypass pipeline like regex ones.
   const jevScores = new Map<string, number>();
-  const jevFindings = findings.some((f) => f.severity === "block")
+  const jevFindings = findings.length > 0
     ? []
     : await scanWithJev(prompt, cfg.jev, undefined, (info) => logJevCall(projectRoot, tool, "prompt", cfg.jev, info), { cacheFile: jevCacheFile(projectRoot) });
   for (const f of jevFindings) {
@@ -66,8 +57,6 @@ export async function checkPrompt(argv: string[], input: string): Promise<number
   }
   const b0 = blocks[0];
   appendAuditEvent(projectRoot, { ts: nowISO, tool, event: "prompt", action: warnOnly ? "warned" : "blocked", rule: b0.ruleId, preview: b0.preview, count: blocks.length, source: jevScores.has(b0.ruleId) ? "jev" : "engine", score: jevScores.get(b0.ruleId) });
-  // headline depends on WHAT was found: JEV's unauthorized-access question flags intent (injection /
-  // exfiltration), not a credential — saying "credential detected" there would mislead the user
   const what = blocks.every((f) => f.ruleId === "jev-unauthorized-access")
     ? "prompt-injection / exfiltration attempt detected"
     : "credential detected";
@@ -89,7 +78,6 @@ export async function checkPrompt(argv: string[], input: string): Promise<number
   return 2;
 }
 
-// Extract the % confidence that jev.ts embedded in the description ("… (NN% confidence)") -> number 0..1 for audit.
 function parseJevScore(description: string): number | null {
   const m = description.match(/\((\d{1,3})% confidence\)/);
   if (!m) return null;

@@ -89,13 +89,13 @@ function Register-AiGuardHooks([string]$File, [string]$DefaultContent, [string]$
 
 $Registered = $false
 if (Test-Path "$Root\.claude") {
-  Register-AiGuardHooks "$Root\.claude\settings.json" "{}" "claude-code" "Read|Glob|Grep"
+  Register-AiGuardHooks "$Root\.claude\settings.json" "{}" "claude-code" "Read|Glob|Grep|Edit|Write|MultiEdit|NotebookEdit|Bash"
   Write-Host "✓ claude-code hooks registered"
   $Registered = $true
 }
 
 if (Test-Path "$Root\.codex") {
-  Register-AiGuardHooks "$Root\.codex\hooks.json" '{"hooks":{}}' "codex" "Edit|Write|apply_patch|mcp__.*"
+  Register-AiGuardHooks "$Root\.codex\hooks.json" '{"hooks":{}}' "codex" "Edit|Write|apply_patch|mcp__.*|Bash"
   Write-Host "✓ codex hooks registered"
   $Registered = $true
 }

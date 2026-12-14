@@ -54,7 +54,7 @@ describe("installer parity (drift cross-check)", () => {
     // + the <tool> <matcher> pair passed to Register-AiGuardHooks (locks the tool↔matcher pairing)
     expect(ps1).toContain("' check-prompt --tool ' + tool");
     expect(ps1).toContain("' check-file --tool ' + tool");
-    expect(ps1).toContain('"claude-code" "Read|Glob|Grep"');
-    expect(ps1).toContain('"codex" "Edit|Write|apply_patch|mcp__.*"');
+    expect(ps1).toContain('"claude-code" "Read|Glob|Grep|Edit|Write|MultiEdit|NotebookEdit|Bash"');
+    expect(ps1).toContain('"codex" "Edit|Write|apply_patch|mcp__.*|Bash"');
   });
 });

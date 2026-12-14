@@ -11,12 +11,9 @@ export function appendAuditEvent(projectRoot: string, evt: AuditEvent): void {
     const day = now.toISOString().slice(0, 10);
     appendFileSync(join(dir, day + ".jsonl"), JSON.stringify(evt) + "\n");
   } catch {
-    // fail-open: audit must not break the hook
   }
 }
 
-// Strip userinfo (user:pass@) and the query string (?key=...) so a credential embedded in the endpoint URL
-// never reaches the log. Unparseable URL -> a fixed placeholder rather than the raw string.
 export function safeEndpoint(endpoint: string | undefined): string | undefined {
   if (!endpoint) return undefined;
   try {
@@ -27,7 +24,6 @@ export function safeEndpoint(endpoint: string | undefined): string | undefined {
   }
 }
 
-// One audit record per JEV / OpenJEV request (event "jev"): jev_call on success, jev_error on failure.
 export function logJevCall(
   projectRoot: string,
   tool: string,
@@ -45,7 +41,7 @@ export function logJevCall(
     path,
     endpoint: safeEndpoint(cfg?.endpoint),
     model: cfg?.model || "jev-latest",
-    questionType: info.questionType ?? cfg?.questionType ?? "noul", // type actually sent in this request
+    questionType: info.questionType ?? cfg?.questionType ?? "noul",
     fallbackFrom: info.fallbackFrom,
     status: info.status,
     ms: info.ms,
@@ -56,13 +52,10 @@ export function logJevCall(
   });
 }
 
-// Redact quoted fragments: Node's JSON.parse errors quote the offending input ("... is not valid JSON"), which
-// could be a pasted secret. Keep the message shape, drop the content, cap the length.
 export function sanitizeErrorMessage(msg: string): string {
   return msg.replace(/"[^"]*"|'[^']*'|`[^`]*`/g, '"…"').slice(0, 300);
 }
 
-// Unexpected internal error in a command (event "error"). Stack keeps only "at fn (file:line:col)" frames.
 export function logInternalError(projectRoot: string, tool: string, command: string, e: unknown): void {
   const err = e as { message?: string; stack?: string };
   const stack = typeof err?.stack === "string"

@@ -79,6 +79,16 @@ describe("check-prompt + JEV", () => {
     expect(lastEvent().score).toBeCloseTo(0.97, 2);
   });
 
+  it("prompt with a warn-level regex finding is never sent to JEV", async () => {
+    writeFileSync(join(root, ".ai-guard", "config.json"), JSON.stringify({
+      jev: { enabled: true, endpoint: "http://localhost:8000/decide", mode: "block", timeoutMs: 1000 },
+    }));
+    stubFetch({ "jev-credential": 0.99 });
+    const code = await runCli(["check-prompt", "--root", root, "--tool", "t"], JSON.stringify({ prompt: "password=Sup3rS3cretValue" }));
+    expect(code).toBe(0);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
   it("JEV mode=warn -> exit 0 + log warned", async () => {
     writeJevConfig("warn");
     stubFetch({ "jev-unauthorized-access": 0.9 });

@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AdapterBase, InstallOptions, InstallResult } from "./types";
 import { readJson, writeJson } from "../util/json-config";
-import { appendMarkedSection, entriesWithMarker, stripMarkerEntries, templatePath, type HookEntry } from "./hooks-json";
+import { appendMarkedSection, entriesWithMarker, stripMarkerEntries, upsertMarkerEntry, templatePath, type HookEntry } from "./hooks-json";
 
 interface ClaudeSettings { permissions?: unknown; hooks?: Record<string, HookEntry[]>; [k: string]: unknown }
 
@@ -23,10 +23,7 @@ export const claudeCodeAdapter: AdapterBase = {
       if (!entriesWithMarker(settings.hooks.UserPromptSubmit, "check-prompt")) {
         settings.hooks.UserPromptSubmit.push({ hooks: [{ type: "command", command: CMD_PROMPT }] });
       }
-      if (!entriesWithMarker(settings.hooks.PreToolUse, "check-file")) {
-        settings.hooks.PreToolUse.push({ matcher: "Read|Glob|Grep", hooks: [{ type: "command", command: CMD_FILE }] });
-      }
-      // Atomic install: compute the CLAUDE.md content BEFORE mutating settings.json.
+      upsertMarkerEntry(settings.hooks.PreToolUse, "check-file", { matcher: "Read|Glob|Grep|Edit|Write|MultiEdit|NotebookEdit|Bash", hooks: [{ type: "command", command: CMD_FILE }] });
       const instruction = opts.instructions
         ? appendMarkedSection(
             join(root, "CLAUDE.md"),

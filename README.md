@@ -38,6 +38,9 @@ Commit the generated config files so teammates are protected after `npm i`.
 - **Heuristics** (warn only): `password = ...` and high-entropy strings.
 - **Custom rules** in `.ai-guard/rules.json`. Replace the demo rule `example-internal` (`CORP-*`) with your own formats.
 
+- **Bash commands** are checked too: a command that names a sensitive path (`cat .env`) is blocked, and an AI tool cannot run `ai-guard allow` to grant itself a bypass. Symlinks are resolved before matching.
+- **Project rules cannot weaken built-in `block` rules.** `remove`, `override` to `warn` and same-id `add` on a built-in block rule are ignored with a stderr note. Set `AI_GUARD_ALLOW_RULE_REMOVAL=1` in your own environment to allow them.
+
 Need to allow something on purpose? Bypasses are temporary and audited:
 
 ```bash
@@ -75,6 +78,8 @@ export JEV_API_KEY=...   # omit for a local unauthenticated server
 - **Use it as a complement, not a replacement.** In testing, injection prompts scored ~1.00, but fake-looking passwords scored only ~0.50.
 - **Self-hosted servers:** set `model` to the id your server reports (`GET /v1/models`) and raise `timeoutMs` (e.g. `10000`) — a cold local model can be slow on its first call. Use `apiKeyEnv` to read the key from a different environment variable (default `JEV_API_KEY`).
 - **`questionType` (optional, `"noul"` or `"choice"`):** no change needed in most setups. Some gateways only accept `choice` questions and reject `noul` with `unsupported_question_type`. When that happens the guard retries once with the other type, remembers the type that works for that endpoint and model (in `.ai-guard/logs/.jev-question-type.json`), and goes straight to it from then on. Set `"questionType": "choice"` yourself only to skip the one failed first request; it is logged as a `jev_error` followed by a `jev_call` with `"fallbackFrom":"noul"`.
+- **Key safety:** the key is sent only when `apiKeyEnv` starts with `JEV_` or `OPENJEV_`, and only to `https` endpoints on `api.typesafe.ai`, a loopback host (`localhost`, `127.0.0.1`), or a host listed in `AI_GUARD_JEV_HOSTS` (comma-separated, set in your own environment). A committed config can no longer point your keys at another server.
+- **Prompts with any regex finding are not sent to JEV.**
 - **API key for hooks:** your AI tool (Claude Code, Kiro CLI, …) runs the hooks with *its own* environment, so `JEV_API_KEY` (or your `apiKeyEnv`) must be set where the tool is started, not just in one terminal. On Windows, `[Environment]::SetEnvironmentVariable("JEV_API_KEY", "<key>", "User")` then open a new terminal and restart the tool; on macOS/Linux, `export JEV_API_KEY=...` in `~/.zshrc` / `~/.bashrc`. A missing or wrong key shows up as `jev_error` with `status: 401` in the audit log.
 - **Verify with `npx ai-guard doctor`:** because the check fails open, `doctor` sends one harmless test request and shows the server's real answer (e.g. `HTTP 401: Invalid API key`, `Only model '…' is supported`, or `HTTP 200 … response parsed, questionType=choice`).
 - **Privacy:** prompt text and file content are sent to the endpoint. Prefer self-hosted for sensitive code.

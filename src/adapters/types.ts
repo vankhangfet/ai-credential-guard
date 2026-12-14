@@ -1,5 +1,5 @@
 export interface InstallOptions {
-  instructions: boolean; // write the education layer
+  instructions: boolean;
 }
 
 export interface InstallResult {
@@ -9,9 +9,9 @@ export interface InstallResult {
 }
 
 export interface AdapterBase {
-  id: string; // "claude-code" | "codex" | ...
-  label: string; // display name: "Claude Code"
-  detect(projectRoot: string): boolean; // is the tool used in the project?
+  id: string;
+  label: string;
+  detect(projectRoot: string): boolean;
   install(projectRoot: string, opts: InstallOptions): InstallResult;
   uninstall(projectRoot: string): InstallResult;
   doctor(projectRoot: string): { ok: boolean; detail: string };

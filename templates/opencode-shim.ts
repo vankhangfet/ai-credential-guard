@@ -102,6 +102,8 @@ export const AiGuardOpenCode = async () => ({
         ["check-file", "--tool", "opencode", path],
         JSON.stringify({ tool: input?.tool ?? "opencode", path, op: "read" }),
       );
+    } else if (typeof args.command === "string" && args.command) {
+      guard(["check-file", "--tool", "opencode"], JSON.stringify({ tool_input: { command: args.command } }));
     }
   },
   // Fires when a new (user) message is received. Extract text parts from output.parts.

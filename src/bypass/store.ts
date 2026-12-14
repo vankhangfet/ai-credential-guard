@@ -6,18 +6,16 @@ interface BypassFlag {
   scope: "prompt" | "file";
   pathHash?: string;
   grantedAt: string;
-  expiresAt: number; // epoch ms
+  expiresAt: number;
   duration_min: number;
 }
 
 const bypassDir = (root: string) => join(root, ".ai-guard", ".bypass");
 
-// path must be a normalized repo-relative path (backslash→/, lowercase); the caller (check-file) is responsible for relativizing before calling
 function pathHash(path: string): string {
   return createHash("sha1").update(path.replace(/\\/g, "/").toLowerCase()).digest("hex").slice(0, 12);
 }
 
-// path must be a normalized repo-relative path (backslash→/, lowercase); the caller (check-file) is responsible for relativizing before calling
 function flagName(scope: string, path?: string): string {
   return `${scope}-${path ? pathHash(path) : "all"}.json`;
 }
@@ -44,7 +42,6 @@ export function hasValidBypass(root: string, scope: "prompt" | "file", path?: st
   const dir = bypassDir(root);
   try {
     if (!existsSync(dir)) return false;
-    // clean up expired flags
     for (const f of readdirSync(dir)) {
       if (!f.endsWith(".json")) continue;
       try {
