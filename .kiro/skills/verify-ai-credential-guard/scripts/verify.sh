@@ -14,6 +14,14 @@ load_state() {
 }
 
 hook_command() {
+  case "$1" in
+    copilot:*)
+      node -e '
+        const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+        console.log(s.hooks[process.argv[2]][0].command);
+      ' "$RUN_DIR/.github/hooks/ai-guard.json" "${1#copilot:}"
+      return;;
+  esac
   node -e '
     const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
     const ev = process.argv[2] === "prompt" ? "UserPromptSubmit" : "PreToolUse";
@@ -41,7 +49,7 @@ step() {
     echo "stderr: $(cat "$err")"
     echo
   } | tee -a "$OUT"
-  LAST_ERR="$(cat "$err")"
+  LAST_ERR="$(cat "$err")"; LAST_OUT="$(cat "$out")"
   rm -f "$out" "$err"
 }
 
@@ -52,6 +60,18 @@ expect_in_stderr() {
 expect_not_in_stderr() {
   if printf '%s' "$LAST_ERR" | grep -qF -- "$1"; then echo "FAIL stderr leaks: $1" | tee -a "$OUT"; FAILS=$((FAILS+1))
   else echo "PASS stderr does not contain the raw value" | tee -a "$OUT"; fi
+}
+expect_in_stdout() {
+  if printf '%s' "$LAST_OUT" | grep -qF -- "$1"; then echo "PASS stdout contains: $1" | tee -a "$OUT"
+  else echo "FAIL stdout missing: $1" | tee -a "$OUT"; FAILS=$((FAILS+1)); fi
+}
+expect_not_in_stdout() {
+  if printf '%s' "$LAST_OUT" | grep -qF -- "$1"; then echo "FAIL stdout leaks: $1" | tee -a "$OUT"; FAILS=$((FAILS+1))
+  else echo "PASS stdout does not contain the raw value" | tee -a "$OUT"; fi
+}
+expect_empty_stdout() {
+  if [ -z "$LAST_OUT" ]; then echo "PASS stdout is empty (no change requested)" | tee -a "$OUT"
+  else echo "FAIL stdout not empty: $LAST_OUT" | tee -a "$OUT"; FAILS=$((FAILS+1)); fi
 }
 audit_has() {
   if cat "$RUN_DIR"/.ai-guard/logs/*.jsonl 2>/dev/null | grep -qF -- "$1"; then echo "PASS audit log has: $1" | tee -a "$OUT"
@@ -148,6 +168,54 @@ drive_bypass() {
   step "blocked again after the flags are removed" prompt 2 "{\"prompt\":\"deploy with $AWS_KEY now\"}"
 }
 
+drive_copilot() {
+  [ -f "$RUN_DIR/.github/hooks/ai-guard.json" ] || { echo "FAIL .github/hooks/ai-guard.json was not installed" | tee -a "$OUT"; FAILS=$((FAILS+1)); return; }
+  step "Copilot PreToolUse: view .env is denied" copilot:PreToolUse 2 '{"hook_event_name":"PreToolUse","tool_name":"view","tool_input":{"path":".env"}}'
+  expect_in_stderr "BLOCKED"
+  step "Copilot PreToolUse: bash cat .env is denied" copilot:PreToolUse 2 '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"cat .env"}}'
+  step "Copilot PreToolUse: camelCase toolArgs payload is denied" copilot:PreToolUse 2 '{"toolName":"view","toolArgs":{"path":".env"}}'
+  step "Copilot PreToolUse: ordinary read passes" copilot:PreToolUse 0 '{"hook_event_name":"PreToolUse","tool_name":"view","tool_input":{"path":"src/app.ts"}}'
+  step "Copilot userPromptSubmitted: warns, cannot block" copilot:userPromptSubmitted 2 "{\"prompt\":\"deploy with $AWS_KEY now\"}"
+  expect_in_stderr "WARNING"
+  audit_has '"action":"warned"'
+  step "Copilot userPromptTransformed: key is redacted in the model-facing text" copilot:userPromptTransformed 0 "{\"prompt\":\"x\",\"transformedPrompt\":\"<ctx>deploy with $AWS_KEY now</ctx>\"}"
+  expect_in_stdout '"modifiedTransformedPrompt":"<ctx>deploy with [REDACTED:aws-access-key] now</ctx>"'
+  expect_not_in_stdout "$AWS_KEY"
+  step "Copilot userPromptTransformed: clean prompt is left alone" copilot:userPromptTransformed 0 '{"prompt":"x","transformedPrompt":"refactor the parser"}'
+  expect_empty_stdout
+  step "Copilot postToolUse: key in tool output is redacted" copilot:postToolUse 0 "{\"toolName\":\"bash\",\"toolResult\":{\"resultType\":\"success\",\"textResultForLlm\":\"KEY=$AWS_KEY\"}}"
+  expect_in_stdout '"modifiedResult":{"resultType":"success","textResultForLlm":"KEY=[REDACTED:aws-access-key]"}'
+  expect_not_in_stdout "$AWS_KEY"
+  step "Copilot postToolUse: snake_case payload is redacted too" copilot:postToolUse 0 "{\"tool_name\":\"Bash\",\"tool_result\":{\"result_type\":\"success\",\"text_result_for_llm\":\"KEY=$AWS_KEY\"}}"
+  expect_in_stdout "[REDACTED:aws-access-key]"
+  cp "$RUN_DIR/.ai-guard/config.json" "$RUN_DIR/.ai-guard/config.json.orig"
+  echo '{"redactToolOutput":false}' > "$RUN_DIR/.ai-guard/config.json"
+  step "redactToolOutput:false keeps tool output as is" copilot:postToolUse 0 "{\"toolName\":\"bash\",\"toolResult\":{\"resultType\":\"success\",\"textResultForLlm\":\"KEY=$AWS_KEY\"}}"
+  expect_empty_stdout
+  mv "$RUN_DIR/.ai-guard/config.json.orig" "$RUN_DIR/.ai-guard/config.json"
+  audit_has '"action":"redacted"'
+  audit_lacks "$AWS_KEY"
+}
+
+drive_pi() {
+  local shim="$RUN_DIR/.pi/extensions/ai-guard.ts" ev out
+  [ -f "$shim" ] || { echo "FAIL .pi/extensions/ai-guard.ts was not installed" | tee -a "$OUT"; FAILS=$((FAILS+1)); return; }
+  for ev in input tool_call user_bash tool_result before_agent_start; do
+    if grep -q "pi.on(\"$ev\"" "$shim"; then echo "PASS installed shim registers $ev" | tee -a "$OUT"; else echo "FAIL installed shim lacks $ev" | tee -a "$OUT"; FAILS=$((FAILS+1)); fi
+  done
+  if grep -q 'action: "handled"' "$shim"; then echo "PASS shim blocks prompts with action: handled" | tee -a "$OUT"; else echo "FAIL shim has no handled-prompt gate" | tee -a "$OUT"; FAILS=$((FAILS+1)); fi
+  out="$(cd "$RUN_DIR" && printf '%s' "export KEY=$AWS_KEY # build" | cli redact --tool pi --shape text 2>/dev/null)"
+  STEPS=$((STEPS+1))
+  echo "## redact --shape text => $out" | tee -a "$OUT"
+  case "$out" in *'"changed":true'*'[REDACTED:aws-access-key]'*) echo "PASS secret replaced in tool output" | tee -a "$OUT";; *) echo "FAIL unexpected output" | tee -a "$OUT"; FAILS=$((FAILS+1));; esac
+  case "$out" in *"$AWS_KEY"*) echo "FAIL raw key in output" | tee -a "$OUT"; FAILS=$((FAILS+1));; *) echo "PASS raw key absent" | tee -a "$OUT";; esac
+  out="$(cd "$RUN_DIR" && printf '%s' "nothing secret in this build log line" | cli redact --tool pi --shape text 2>/dev/null)"
+  STEPS=$((STEPS+1))
+  if [ "$out" = '{"changed":false}' ]; then echo "PASS clean output reports changed:false" | tee -a "$OUT"; else echo "FAIL clean output gave: $out" | tee -a "$OUT"; FAILS=$((FAILS+1)); fi
+  audit_has '"action":"redacted"'
+  audit_lacks "$AWS_KEY"
+}
+
 drive_jev_safety() {
   local log="$RUN_DIR/mock-jev.log" port
   : > "$log"
@@ -226,7 +294,7 @@ cmd_launch() {
   echo "fixture" > "$run_dir/secrets/api.txt"
   echo "fixture" > "$run_dir/.kube/config"
   ln -s .env "$run_dir/notes.txt"
-  (cd "$run_dir" && cli init --tools claude-code,codex) || { rm -rf "$run_dir"; die "init failed"; }
+  (cd "$run_dir" && cli init --tools claude-code,codex,copilot,pi) || { rm -rf "$run_dir"; die "init failed"; }
   printf 'RUN_ID=%s\nRUN_DIR=%s\n' "$run_id" "$run_dir" > "$STATE"
   mkdir -p "$ART_ROOT/$run_id"
   echo "launched run $run_id in $run_dir"
@@ -256,7 +324,9 @@ cmd_drive() {
     bash-guard) drive_bash_guard;;
     bypass) drive_bypass;;
     jev-safety) drive_jev_safety;;
-    *) die "unknown feature '$feature'. One of: prompt-guard file-guard bash-guard bypass jev-safety";;
+    copilot) drive_copilot;;
+    pi) drive_pi;;
+    *) die "unknown feature '$feature'. One of: prompt-guard file-guard bash-guard bypass jev-safety copilot pi";;
   esac
   cp "$RUN_DIR"/.ai-guard/logs/*.jsonl "$ART_ROOT/$RUN_ID/audit-$feature.jsonl" 2>/dev/null
   echo "RESULT $feature: $STEPS steps, $FAILS failures. Evidence: $OUT" | tee -a "$OUT"
@@ -266,7 +336,7 @@ cmd_drive() {
 cmd_hook() {
   load_state
   local kind="${1:-}" payload="${2:-}" cmd out err code
-  case "$kind" in prompt|file) ;; *) die "usage: verify.sh hook <prompt|file> '<json payload>'";; esac
+  case "$kind" in prompt|file|copilot:*) ;; *) die "usage: verify.sh hook <prompt|file|copilot:EVENT> '<json payload>'";; esac
   cmd="$(hook_command "$kind")"
   out="$(mktemp)"; err="$(mktemp)"
   (cd "$RUN_DIR" && printf '%s' "$payload" | env ${STEP_ENV:-} sh -c "$cmd" >"$out" 2>"$err"); code=$?
@@ -288,8 +358,8 @@ case "${1:-}" in
   launch) cmd_launch;;
   doctor) cmd_doctor;;
   drive) cmd_drive "${2:-}";;
-  all) rc=0; for f in prompt-guard file-guard bash-guard bypass jev-safety; do cmd_drive "$f" || rc=1; done; exit $rc;;
+  all) rc=0; for f in prompt-guard file-guard bash-guard bypass jev-safety copilot pi; do cmd_drive "$f" || rc=1; done; exit $rc;;
   hook) cmd_hook "${2:-}" "${3:-}";;
   cleanup) cmd_cleanup;;
-  *) echo "usage: verify.sh launch | doctor | hook <prompt|file> <json> | drive <feature> | all | cleanup" >&2; exit 2;;
+  *) echo "usage: verify.sh launch | doctor | hook <prompt|file|copilot:EVENT> <json> | drive <feature> | all | cleanup" >&2; exit 2;;
 esac
