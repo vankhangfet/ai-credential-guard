@@ -15,7 +15,7 @@ Run everything from the repo root (the folder with `package.json`). Helper: `.ki
 .kiro/skills/verify-ai-credential-guard/scripts/verify.sh launch
 ```
 
-It installs dependencies if `node_modules` is missing, runs `npm run build`, creates `/tmp/aig-verify.XXXXXX` with fixture files (`.env`, `id_rsa`, `id_rsa.pub`, `notes.txt` symlink to `.env`, `secrets/`, `.kube/config`, `infra/prod.tfstate`, `src/app.ts`), runs `ai-guard init --tools claude-code,codex` there, and links `node_modules/.bin/ai-guard` to this checkout's `dist/cli.js`. Ready means the last line reads `launched run <id> in <dir>`. All fixture secrets are fake. The state file `artifacts/current.env` holds the run id and directory. A second `launch` refuses to start until you run `cleanup`.
+It installs dependencies if `node_modules` is missing, runs `npm run build`, creates `/tmp/aig-verify.XXXXXX` with fixture files (`.env`, `id_rsa`, `id_rsa.pub`, `notes.txt` symlink to `.env`, `secrets/`, `.kube/config`, `infra/prod.tfstate`, `src/app.ts`), runs `ai-guard init --tools claude-code,codex,copilot,pi` there, and links `node_modules/.bin/ai-guard` to this checkout's `dist/cli.js`. Ready means the last line reads `launched run <id> in <dir>`. All fixture secrets are fake. The state file `artifacts/current.env` holds the run id and directory. A second `launch` refuses to start until you run `cleanup`.
 
 Needs Node 20 or newer, and `npm`. No ports are used except the mock JEV server in `jev-safety`, which binds an ephemeral loopback port.
 
@@ -30,13 +30,13 @@ Read-only. It passes when `dist/` reports the same version as `package.json`, `n
 ## Drive
 
 ```bash
-scripts/verify.sh drive <feature>     # prompt-guard | file-guard | bash-guard | bypass | jev-safety
+scripts/verify.sh drive <feature>     # prompt-guard | file-guard | bash-guard | bypass | jev-safety | copilot | pi
 scripts/verify.sh all                 # every feature, exit 1 on any failure
 ```
 
 Each feature runs its recipe in [features/](features/README.md). Known product gaps found by this skill are listed under `Gotchas` in `features/bash-guard.md`; they are reported there, not asserted as passing, asserts the exit code and stderr of the real hook command, then copies the fixture's audit log. For a manual probe, run `scripts/verify.sh hook <prompt|file> '<json payload>'`. It runs the registered hook command inside the fixture and prints `exit=`, stdout, and stderr.
 
-Payloads the hosts send:
+Copilot hooks use `verify.sh hook copilot:<event> <json>` (for example `copilot:postToolUse`). Payloads the hosts send:
 - Prompt: `{"prompt":"..."}`.
 - File tools: `{"tool_input":{"file_path":"..."}}` or `{"tool_input":{"path":"..."}}`.
 - Bash: `{"tool_name":"Bash","tool_input":{"command":"..."}}`.

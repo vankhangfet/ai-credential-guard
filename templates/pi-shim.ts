@@ -1,13 +1,16 @@
-// ai-guard shim for Pi — forwards tool calls + prompts to the shared ai-guard CLI.
-// Verified against earendil-works/pi (github.com/badlogic/pi-mono) @ main:
-//   docs/configuration.md + docs/extensions.md + src/core/extensions/types.ts:
-//   - project extensions live in .pi/extensions/; entry = default-export factory
-//     `export default function (pi: ExtensionAPI)`.
-//   - tool_call: { toolName, input } — input mutable; return { block: true, reason } blocks
-//     the call (handler failure also blocks, as fail-safe). read/edit/write schemas pass the
-//     target as input.path.
-//   - before_agent_start: { prompt } — raw user prompt text (after expansion); types define no
-//     block result for this event, so a prompt-side throw is best-effort (like opencode's chat.message).
+// ai-guard shim for Pi — forwards prompts, tool calls, `!` commands and tool output to the shared ai-guard CLI.
+// Verified against earendil-works/pi (github.com/badlogic/pi-mono) @ main, packages/coding-agent/docs/extensions.md:
+//   - project extensions live in .pi/extensions/ and load only after the project is trusted; entry = default-export
+//     factory `export default function (pi: ExtensionAPI)`.
+//   - input: { text, source } — fires before skill/template expansion. Returning { action: "handled" } skips the agent,
+//     so this is a real prompt gate. { action: "continue" } passes the text through.
+//   - tool_call: { toolName, input } — return { block: true, reason } blocks the call. read/edit/write pass the target
+//     as input.path; bash passes input.command.
+//   - user_bash: { command, excludeFromContext } — fires for `!cmd` / `!!cmd`. Returning { result } records a result
+//     without running the command. `!cmd` output goes into the model context, `!!cmd` output does not.
+//   - tool_result: { toolName, content[] } — returning { content } replaces the result the model sees.
+//   - before_agent_start: { prompt } — no block result in the types; kept only as a fallback for Pi versions
+//     that have no `input` event.
 // Runs under Bun/node (Pi loads TS directly) — node:child_process is supported.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -53,7 +56,7 @@ function resolveCmd(): { cmd: string; prefix: string[] } {
 // quoting "npx.cmd" breaks the batch wrapper's self-location (npm uses %~dp0); the remaining args are
 // double-quoted + have `"` and `%` stripped (also blocks %VAR% expansion inside quotes) -> metachars become
 // literal characters in the arg.
-function guard(args: string[], input?: string): void {
+function run(args: string[], input?: string): { status: number | null; stdout: string; stderr: string; error?: Error } {
   const { cmd, prefix } = resolveCmd();
   const viaShell = process.platform === "win32" && cmd.endsWith(".cmd");
   const line = [cmd, ...prefix, ...args]
@@ -71,6 +74,11 @@ function guard(args: string[], input?: string): void {
         encoding: "utf8",
         timeout: 10_000,
       });
+  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "", error: r.error };
+}
+
+function guard(args: string[], input?: string): void {
+  const r = run(args, input);
   if (r.error) {
     // fail-open with an audible echo: do not block the workflow, but it must be visible
     console.error("ai-guard: engine failed to run (" + r.error.message + ") — SKIPPING check (fail-open)");
@@ -79,15 +87,52 @@ function guard(args: string[], input?: string): void {
   if (r.status === 2) throw new Error((r.stderr || "ai-guard: blocked").trim());
   if (r.status !== 0) {
     // engine crash / resolution fail — fail-open but it MUST be visible
-    console.error("ai-guard: engine exited " + r.status + " — " + (r.stderr || "").trim());
+    console.error("ai-guard: engine exited " + r.status + " — " + r.stderr.trim());
     return;
   }
 }
+
+// Redacts block-level secrets from a piece of tool output. Returns the redacted text, or null when nothing changed
+// or the engine could not run (fail-open: the original output is kept).
+const MIN_REDACT_CHARS = 20;
+const MAX_REDACT_CHARS = 1_000_000;
+function redact(text: string): string | null {
+  if (text.length < MIN_REDACT_CHARS || text.length > MAX_REDACT_CHARS) return null;
+  const r = run(["redact", "--tool", "pi", "--shape", "text"], text);
+  if (r.error || r.status !== 0) return null;
+  try {
+    const out = JSON.parse(r.stdout);
+    return out?.changed === true && typeof out.text === "string" ? out.text : null;
+  } catch {
+    return null;
+  }
+}
+
+const reasonOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 // Extension shape per docs: file exports a default factory receiving ExtensionAPI.
 // Left untyped on purpose — the template must run standalone without a dependency
 // on the @earendil-works/pi-coding-agent package.
 export default function (pi: any) {
+  // Once the `input` gate has run, `before_agent_start` would only re-scan the same (now expanded) text.
+  let inputGateActive = false;
+
+  // Real prompt gate: "handled" skips the agent, so a blocked prompt never reaches the model.
+  pi.on("input", async (event: any, ctx: any) => {
+    inputGateActive = true;
+    const text: string = typeof event?.text === "string" ? event.text : "";
+    if (!text.trim()) return { action: "continue" };
+    try {
+      guard(["check-prompt", "--tool", "pi"], text);
+    } catch (e) {
+      const reason = reasonOf(e);
+      if (ctx?.hasUI && typeof ctx?.ui?.notify === "function") ctx.ui.notify(reason, "error");
+      else console.error(reason);
+      return { action: "handled" };
+    }
+    return { action: "continue" };
+  });
+
   // event.toolName = "read" | "edit" | "write" | "bash" | ... ; event.input = tool args (mutable).
   // File tools pass the target as input.path (verified tool schemas); fallbacks cover aliases.
   pi.on("tool_call", async (event: any) => {
@@ -101,21 +146,48 @@ export default function (pi: any) {
         );
       } catch (e) {
         // Blocked (exit 2) -> block the tool via Pi's official ToolCallEventResult.
-        return { block: true, reason: e instanceof Error ? e.message : String(e) };
+        return { block: true, reason: reasonOf(e) };
       }
     } else if (typeof args.command === "string" && args.command) {
       try {
         guard(["check-file", "--tool", "pi"], JSON.stringify({ tool_input: { command: args.command } }));
       } catch (e) {
-        return { block: true, reason: e instanceof Error ? e.message : String(e) };
+        return { block: true, reason: reasonOf(e) };
       }
     }
     return undefined;
   });
-  // Fired after user submits prompt but before agent loop. event.prompt = raw text.
-  // note: before_agent_start has no block result in the types — throw is best-effort
-  // (the docs only prove fail-safe handler failure for tool_call).
+
+  // `!cmd` puts the command output into the model context (`!!cmd` does not), so `!cat .env` is a leak path.
+  pi.on("user_bash", async (event: any) => {
+    const command: string = typeof event?.command === "string" ? event.command : "";
+    if (!command || event?.excludeFromContext) return undefined;
+    try {
+      guard(["check-file", "--tool", "pi"], JSON.stringify({ tool_input: { command } }));
+    } catch (e) {
+      return { result: { output: reasonOf(e), exitCode: 1, cancelled: false, truncated: false } };
+    }
+    return undefined;
+  });
+
+  // Secrets that show up in tool output (a file the path gate did not know, a command's stdout) are replaced
+  // with [REDACTED:<rule>] before the model sees them. Opt out with "redactToolOutput": false in config.json.
+  pi.on("tool_result", async (event: any) => {
+    if (!Array.isArray(event?.content)) return undefined;
+    let changed = false;
+    const content = event.content.map((part: any) => {
+      if (part?.type !== "text" || typeof part.text !== "string") return part;
+      const text = redact(part.text);
+      if (text === null) return part;
+      changed = true;
+      return { ...part, text };
+    });
+    return changed ? { content } : undefined;
+  });
+
+  // Fallback for Pi versions without the `input` event. The type has no block result, so a throw is best-effort.
   pi.on("before_agent_start", async (event: any) => {
+    if (inputGateActive) return;
     const text: string = typeof event?.prompt === "string" ? event.prompt : "";
     if (text.trim()) guard(["check-prompt", "--tool", "pi"], text);
   });

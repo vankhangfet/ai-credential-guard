@@ -21,7 +21,7 @@ This directory is the maintained source for verifying user-facing behavior. Read
 - Block proofs also show that the raw secret is missing from stderr and the audit log.
 - Report an unreachable path with the attempted command and the unmet precondition.
 - Do not report a skipped entry point as verified through a different path.
-- Only Claude Code and Codex hooks are driven. Kiro, Copilot (which uses `--warn-only`), Cline, OpenCode, and Pi adapters have no recipe yet.
+- Claude Code and Codex hooks are driven through their registered commands, and so are the Copilot hooks. Pi is covered by its installed file and the redaction engine only. Kiro, Cline, and OpenCode have no recipe yet.
 - A behavior listed under `Gotchas` as a known gap is a product defect found by this map. Report it. Do not edit the recipe to hide it.
 
 ## Features
@@ -30,4 +30,6 @@ This directory is the maintained source for verifying user-facing behavior. Read
 - [File guard](file-guard.md) covers sensitive paths, symlinks, directories, public keys, payload shapes, patch headers, and multi-path reads.
 - [Bash guard](bash-guard.md) covers commands that name sensitive files, an agent trying to grant its own bypass, and the known gaps.
 - [Bypass](bypass.md) covers `ai-guard allow` for files and prompts, its argument errors, path normalization, and scope limits.
+- [GitHub Copilot hooks](copilot.md) covers the registered Copilot hook commands: deny, warn, and redaction of prompts and tool output.
+- [Pi extension](pi.md) covers the installed Pi extension and the redaction engine it calls. Pi itself is not run.
 - [JEV safety](jev-safety.md) covers what the optional decision API may receive from prompts, files, and `doctor`, and how it fails.

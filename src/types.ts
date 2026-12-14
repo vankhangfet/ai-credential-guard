@@ -40,11 +40,12 @@ export interface AiGuardConfig {
   sensitivePaths?: string[];
   genericSecret?: boolean;
   highEntropy?: boolean;
+  redactToolOutput?: boolean;
   jev?: JevConfig;
 }
 
 export type AuditAction =
-  | "blocked" | "warned" | "bypass_granted" | "allowed_after_confirm"
+  | "blocked" | "warned" | "bypass_granted" | "allowed_after_confirm" | "redacted"
   | "jev_call"
   | "jev_error"
   | "error";
@@ -52,7 +53,7 @@ export type AuditAction =
 export interface AuditEvent {
   ts: string;
   tool: string;
-  event: "prompt" | "file" | "bypass" | "jev" | "error";
+  event: "prompt" | "file" | "bypass" | "jev" | "error" | "redact";
   action: AuditAction;
   rule?: string;
   preview?: string;

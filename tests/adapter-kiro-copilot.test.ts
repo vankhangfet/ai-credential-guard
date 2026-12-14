@@ -111,12 +111,13 @@ describe("copilot adapter (education layer + agent hooks)", () => {
     expect(copilotAdapter.detect(mkproject({ vscode: true }))).toBe(true);
     expect(copilotAdapter.detect(mkproject({}))).toBe(false);
   });
-  it("install creates version:1 hook (blocking PreToolUse + warn-only userPromptSubmitted) + copilot-instructions; idempotent", () => {
+  it("install creates version:1 hooks (blocking PreToolUse, warn-only userPromptSubmitted, redacting userPromptTransformed + postToolUse) + copilot-instructions; idempotent", () => {
     const root = mkproject({ vscode: true });
     const r = copilotAdapter.install(root, { instructions: true });
     expect(r.ok).toBe(true);
     expect(r.detail).toContain("education layer");
-    expect(r.detail).toContain("warn-only");
+    expect(r.detail).toContain("userPromptTransformed");
+    expect(r.detail).toContain("redact");
     const hook = JSON.parse(readFileSync(join(root, COPILOT_HOOK), "utf8"));
     expect(hook.version).toBe(1);
     expect(hook.hooks.PreToolUse).toHaveLength(1);
@@ -124,6 +125,10 @@ describe("copilot adapter (education layer + agent hooks)", () => {
     expect(hook.hooks.userPromptSubmitted).toHaveLength(1);
     expect(hook.hooks.userPromptSubmitted[0].command).toContain("check-prompt --tool copilot");
     expect(hook.hooks.userPromptSubmitted[0].command).toContain("--warn-only");
+    expect(hook.hooks.userPromptTransformed).toHaveLength(1);
+    expect(hook.hooks.userPromptTransformed[0].command).toContain("redact --tool copilot --shape copilot-prompt");
+    expect(hook.hooks.postToolUse).toHaveLength(1);
+    expect(hook.hooks.postToolUse[0].command).toContain("redact --tool copilot --shape copilot-tool");
     expect(readFileSync(join(root, COPILOT_INSTR), "utf8")).toContain("ai-guard:start");
     copilotAdapter.install(root, { instructions: true });
     expect(JSON.parse(readFileSync(join(root, COPILOT_HOOK), "utf8")).hooks.PreToolUse).toHaveLength(1);
@@ -153,15 +158,15 @@ describe("copilot adapter (education layer + agent hooks)", () => {
     expect(rest).toContain("Always use pnpm.");
     expect(rest).not.toContain("ai-guard:start");
   });
-  it("doctor: missing -> not ok; after install -> ok + states warn-only cannot block prompts", () => {
+  it("doctor: missing -> not ok; after install -> ok + states prompts are warned and redacted", () => {
     const root = mkproject({ vscode: true });
     expect(copilotAdapter.doctor(root).ok).toBe(false);
     copilotAdapter.install(root, { instructions: true });
     const d = copilotAdapter.doctor(root);
     expect(d.ok).toBe(true);
     expect(d.detail).toContain("education layer");
-    expect(d.detail).toContain("cannot block");
-    expect(d.detail).toContain("warn");
+    expect(d.detail).toContain("redact");
+    expect(d.detail).toContain("warns");
   });
   it("doctor: legacy hook file (no version:1, no prompt entry) -> not ok, re-install fixes", () => {
     const root = mkproject({ vscode: true });
@@ -177,6 +182,37 @@ describe("copilot adapter (education layer + agent hooks)", () => {
     expect(d.detail).toContain("re-run install");
     copilotAdapter.install(root, { instructions: true });
     expect(copilotAdapter.doctor(root).ok).toBe(true);
+  });
+  it("doctor: a v1.4.0 hook file without the redact entries is outdated, re-install adds them", () => {
+    const root = mkproject({ vscode: true });
+    mkdirSync(join(root, ".github", "hooks"), { recursive: true });
+    writeFileSync(join(root, COPILOT_HOOK), JSON.stringify(
+      {
+        version: 1,
+        hooks: {
+          PreToolUse: [{ type: "command", command: "npx --no-install ai-guard check-file --tool copilot" }],
+          userPromptSubmitted: [{ type: "command", command: "npx --no-install ai-guard check-prompt --tool copilot --warn-only" }],
+        },
+      },
+      null,
+      2,
+    ) + "\n");
+    const d = copilotAdapter.doctor(root);
+    expect(d.ok).toBe(false);
+    expect(d.detail).toContain("userPromptTransformed");
+    expect(d.detail).toContain("postToolUse");
+    copilotAdapter.install(root, { instructions: true });
+    expect(copilotAdapter.doctor(root).ok).toBe(true);
+  });
+  it("detect: a repo with copilot-instructions.md or .github/copilot is a Copilot project", () => {
+    const a = mkproject({});
+    mkdirSync(join(a, ".github"), { recursive: true });
+    writeFileSync(join(a, ".github", "copilot-instructions.md"), "be nice\n");
+    expect(copilotAdapter.detect(a)).toBe(true);
+    const b = mkproject({});
+    mkdirSync(join(b, ".github", "copilot"), { recursive: true });
+    expect(copilotAdapter.detect(b)).toBe(true);
+    expect(copilotAdapter.detect(mkproject({}))).toBe(false);
   });
   it("doctor: prompt entry missing --warn-only -> not ok (avoids false 'blocked' telemetry)", () => {
     const root = mkproject({ vscode: true });

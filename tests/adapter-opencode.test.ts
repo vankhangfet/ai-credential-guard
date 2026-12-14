@@ -107,6 +107,22 @@ describe("opencode shim (executed — lock parts-mutation + fast-path contract)"
     } finally { process.chdir(cwd); }
     expect(parts[0].text).toBe("giúp tôi viết hàm sort");
   });
+  it.skipIf(!existsSync(DIST_CLI))("tool.execute.before: a bash command naming .env is blocked, a harmless one passes", async () => {
+    const root = mkproject({ opencode: true });
+    opencodeAdapter.install(root, { instructions: false });
+    cpSync(DIST_DIR, join(root, "node_modules", "ai-credential-guard", "dist"), { recursive: true });
+    const { AiGuardOpenCode } = await import("../templates/opencode-shim");
+    const hooks = await AiGuardOpenCode();
+    const cwd = process.cwd();
+    let err: any = null;
+    try {
+      process.chdir(root);
+      await hooks["tool.execute.before"]({ tool: "bash" }, { args: { command: "ls src" } });
+      await hooks["tool.execute.before"]({ tool: "bash" }, { args: { command: "cat .env" } });
+    } catch (e) { err = e; } finally { process.chdir(cwd); }
+    expect(err).toBeTruthy();
+    expect(String(err?.message ?? "")).toContain("BLOCKED");
+  });
   it.skipIf(!existsSync(DIST_CLI))("tool.execute.before: reading .env via fast-path -> throw (blocked)", async () => {
     const root = mkproject({ opencode: true });
     writeFileSync(join(root, ".env"), "X=1\n");
